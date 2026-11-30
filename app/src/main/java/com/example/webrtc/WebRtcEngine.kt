@@ -2177,6 +2177,14 @@ class WebRtcEngine(context: Context) {
   fun resetConnection() {
     stopVideo()
     stopAudio()
+    runCatching {
+  audioManager.mode = AudioManager.MODE_NORMAL
+  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    audioManager.clearCommunicationDevice()
+  }
+  @Suppress("DEPRECATION")
+  audioManager.isSpeakerphoneOn = false
+}
     isCallMediaAllowed = false
     savedAudioStatesBeforeVoiceNote = null
     val allSlots = synchronized(sessionLock) {
