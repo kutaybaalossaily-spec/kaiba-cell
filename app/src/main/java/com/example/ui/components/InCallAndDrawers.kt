@@ -1,0 +1,372 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ExitToApp
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.InsertDriveFile
+import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.PersonRemove
+import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.crypto.DecentralizedIdentityCrypto
+import com.example.model.ChatMessage
+import com.example.model.ConversationThread
+import com.example.model.ConversationType
+import com.example.model.DecentralizedPeer
+import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.LocalStrings
+import com.example.ui.theme.MirsalTheme
+
+@Composable
+fun DetailsDrawerPanel(
+  conversation: ConversationThread,
+  messages: List<ChatMessage>,
+  contacts: List<DecentralizedPeer>,
+  myPeerId: String,
+  onAddMemberToSwarm: (String, (String?) -> Unit) -> Unit,
+  onToggleMemberAdmin: (String) -> Unit,
+  onRemoveMemberFromSwarm: (String) -> Unit,
+  onToggleMute: () -> Unit,
+  onClearMessages: () -> Unit,
+  onLeaveOrDeleteConversation: () -> Unit,
+  onOpenQr: () -> Unit,
+  onClose: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val clipboard = LocalClipboardManager.current
+  var inviteInput by remember { mutableStateOf("") }
+  var inviteError by remember { mutableStateOf<String?>(null) }
+
+  val colors = MirsalTheme.colors
+  val strings = LocalStrings.current
+
+  val sharedMediaMessages = remember(messages) {
+    messages.filter { it.attachment != null }
+  }
+
+  Column(
+    modifier = modifier
+      .fillMaxHeight()
+      .background(colors.surface)
+      .verticalScroll(rememberScrollState())
+      .padding(14.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Text(
+        text = if (conversation.type == ConversationType.SWARM_GROUP) strings.swarmDetailsTitle else strings.peerDetailsTitle,
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.Bold,
+        color = colors.textPrimary,
+      )
+      IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
+        Icon(Icons.Rounded.Close, contentDescription = strings.closeDetailsDesc, tint = colors.textSecondary)
+      }
+    }
+
+    HorizontalDivider(color = colors.divider)
+
+    if (conversation.type == ConversationType.DIRECT) {
+      Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = colors.card,
+        border = BorderStroke(1.dp, colors.border),
+      ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text(conversation.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+          if (conversation.alias.isNotBlank()) {
+            Text("@${conversation.alias}", style = MaterialTheme.typography.labelMedium, color = colors.accentLavender)
+          }
+          Text(
+            text = conversation.peerId.ifBlank { strings.unregisteredPeerId },
+            fontFamily = JetBrainsMonoFamily,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.accentTeal,
+          )
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+              onClick = { clipboard.setText(AnnotatedString(conversation.peerId)) },
+              modifier = Modifier.weight(1f).height(42.dp),
+            ) {
+              Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(modifier = Modifier.width(4.dp))
+              Text(strings.copyIdShort, style = MaterialTheme.typography.labelSmall)
+            }
+            OutlinedButton(
+              onClick = onOpenQr,
+              modifier = Modifier.height(42.dp),
+            ) {
+              Icon(Icons.Rounded.QrCode2, contentDescription = strings.qrShort, modifier = Modifier.size(18.dp))
+            }
+          }
+        }
+      }
+    } else {
+      if (conversation.cellKey.isNotBlank()) {
+        Surface(
+          shape = MaterialTheme.shapes.small,
+          color = colors.accentTealSurface,
+          border = BorderStroke(1.dp, colors.accentTeal.copy(alpha = 0.45f)),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Icon(Icons.Rounded.Hub, contentDescription = null, tint = colors.accentTeal, modifier = Modifier.size(16.dp))
+            Text(
+              text = strings.linkedCellKey(conversation.cellKey),
+              style = MaterialTheme.typography.labelMedium,
+              color = colors.accentTeal,
+              fontWeight = FontWeight.Bold,
+            )
+          }
+        }
+      }
+
+      Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = colors.card,
+        border = BorderStroke(1.dp, colors.border),
+      ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          Text(
+            text = strings.membersTitle(conversation.members.size),
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = colors.textPrimary,
+          )
+
+          conversation.members.forEach { member ->
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(colors.cardElevated)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              PresenceDot(presence = member.presence, size = 10.dp, borderColor = colors.cardElevated)
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = if (member.peerId == myPeerId) "${member.displayName} (${strings.youLabel})" else member.displayName,
+                  style = MaterialTheme.typography.labelLarge,
+                  color = colors.textPrimary,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                  text = DecentralizedIdentityCrypto.shortPeerId(member.peerId),
+                  fontFamily = JetBrainsMonoFamily,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = colors.textSecondary,
+                )
+              }
+              if (member.isAdmin) {
+                Surface(shape = RoundedCornerShape(50), color = colors.accentLavenderSurface) {
+                  Text(
+                    text = strings.adminBadge,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.accentLavender,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                  )
+                }
+              }
+              if (member.peerId != myPeerId) {
+                IconButton(
+                  onClick = { onToggleMemberAdmin(member.peerId) },
+                  modifier = Modifier.size(34.dp),
+                ) {
+                  Icon(Icons.Rounded.AdminPanelSettings, contentDescription = strings.toggleAdminDesc, tint = colors.accentLavender, modifier = Modifier.size(18.dp))
+                }
+                IconButton(
+                  onClick = { onRemoveMemberFromSwarm(member.peerId) },
+                  modifier = Modifier.size(34.dp),
+                ) {
+                  Icon(Icons.Rounded.PersonRemove, contentDescription = strings.removeMemberDesc, tint = colors.statusError, modifier = Modifier.size(18.dp))
+                }
+              }
+            }
+          }
+
+          OutlinedTextField(
+            value = inviteInput,
+            onValueChange = {
+              inviteInput = it
+              inviteError = null
+            },
+            label = { Text(strings.inviteMemberLabel) },
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.fillMaxWidth().testTag("swarm_invite_member_input"),
+          )
+
+          if (contacts.isNotEmpty()) {
+            val available = contacts.filter { c -> conversation.members.none { it.peerId == c.peerId } }
+            if (available.isNotEmpty()) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                available.take(2).forEach { contact ->
+                  TextButton(
+                    onClick = { onAddMemberToSwarm(contact.peerId) { inviteError = it } },
+                  ) {
+                    Text("+ ${contact.displayName}", style = MaterialTheme.typography.labelSmall, color = colors.accentTeal)
+                  }
+                }
+              }
+            }
+          }
+
+          if (!inviteError.isNullOrBlank()) {
+            Text(inviteError.orEmpty(), style = MaterialTheme.typography.labelSmall, color = colors.statusError)
+          }
+
+          Button(
+            onClick = {
+              onAddMemberToSwarm(inviteInput) { err ->
+                if (err == null) inviteInput = ""
+                inviteError = err
+              }
+            },
+            enabled = inviteInput.isNotBlank(),
+            colors = ButtonDefaults.buttonColors(containerColor = colors.accentTeal, contentColor = colors.onAccent),
+            modifier = Modifier.fillMaxWidth().height(44.dp).testTag("swarm_invite_member_button"),
+          ) {
+            Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(strings.addToGroupBtn, fontWeight = FontWeight.Bold)
+          }
+        }
+      }
+    }
+
+    Surface(
+      shape = MaterialTheme.shapes.medium,
+      color = colors.card,
+      border = BorderStroke(1.dp, colors.border),
+    ) {
+      Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+          text = strings.sharedMediaTitle(sharedMediaMessages.size),
+          style = MaterialTheme.typography.titleSmall,
+          fontWeight = FontWeight.Bold,
+          color = colors.textPrimary,
+        )
+        if (sharedMediaMessages.isEmpty()) {
+          Text(
+            text = strings.noSharedMediaYet,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.textSecondary,
+          )
+        } else {
+          sharedMediaMessages.takeLast(6).reversed().forEach { item ->
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Icon(Icons.Rounded.InsertDriveFile, contentDescription = null, tint = colors.accentSky, modifier = Modifier.size(16.dp))
+              Text(
+                text = item.attachment?.fileName ?: item.text,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+              )
+            }
+          }
+        }
+      }
+    }
+
+    OutlinedButton(
+      onClick = onToggleMute,
+      border = BorderStroke(1.dp, colors.border),
+      modifier = Modifier.fillMaxWidth().height(46.dp),
+    ) {
+      Icon(
+        imageVector = if (conversation.isMuted) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+        contentDescription = null,
+        tint = colors.accentSky,
+      )
+      Spacer(modifier = Modifier.width(8.dp))
+      Text(if (conversation.isMuted) strings.unmuteNotificationsBtn else strings.muteNotificationsBtn)
+    }
+
+    OutlinedButton(
+      onClick = onClearMessages,
+      border = BorderStroke(1.dp, colors.border),
+      modifier = Modifier.fillMaxWidth().height(46.dp),
+    ) {
+      Icon(Icons.Rounded.DeleteSweep, contentDescription = null, tint = colors.statusWarning)
+      Spacer(modifier = Modifier.width(8.dp))
+      Text(strings.clearMessagesBtn)
+    }
+
+    OutlinedButton(
+      onClick = onLeaveOrDeleteConversation,
+      border = BorderStroke(1.dp, colors.statusError.copy(alpha = 0.5f)),
+      modifier = Modifier.fillMaxWidth().height(46.dp),
+    ) {
+      Icon(Icons.AutoMirrored.Rounded.ExitToApp, contentDescription = null, tint = colors.statusError)
+      Spacer(modifier = Modifier.width(8.dp))
+      Text(
+        text = if (conversation.type == ConversationType.SWARM_GROUP) strings.leaveGroupBtn else strings.deleteChatBtn,
+        color = colors.statusError,
+      )
+    }
+  }
+}
