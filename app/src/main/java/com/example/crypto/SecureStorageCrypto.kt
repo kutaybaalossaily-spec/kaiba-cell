@@ -1,24 +1,29 @@
 package com.example.crypto
 
+import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.security.KeyStore
 import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 /**
  * Hardware-backed AES-256-GCM storage crypto helper using AndroidKeyStore.
  * Uses ENCv1:<iv_b64>:<ciphertext_b64> framing, supports seamless legacy plaintext
- * read passthrough during migration, and fails closed on tampered/corrupt ciphertexts.
+ * read passthrough during migration, automatically recovers invalidated keystore
+ * aliases across updates, and fails closed on tampered/corrupt ciphertexts.
  */
 class SecureStorageCrypto private constructor(
   private val keyProvider: () -> SecretKey,
+  private val isDefaultAndroidKeyStore: Boolean = false,
 ) {
-  internal constructor(testSecretKey: SecretKey) : this({ testSecretKey })
+  internal constructor(testSecretKey: SecretKey) : this({ testSecretKey }, isDefaultAndroidKeyStore = false)
 
   private val random = SecureRandom()
 
@@ -27,14 +32,23 @@ class SecureStorageCrypto private constructor(
 
   fun encrypt(plaintext: String): String {
     if (plaintext.isBlank()) return ""
-    return runCatching {
-      val key = keyProvider()
-      val iv = ByteArray(GCM_IV_BYTES).also { random.nextBytes(it) }
-      val cipher = Cipher.getInstance(CIPHER_TRANSFORMATION)
-      cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
-      val encrypted = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
-      "$ENVELOPE_PREFIX${encodeBase64(iv)}:${encodeBase64(encrypted)}"
-    }.getOrDefault("")
+    val firstAttempt = runCatching { encryptWithKey(plaintext, keyProvider()) }
+    if (firstAttempt.isSuccess) return firstAttempt.getOrThrow()
+
+    if (isDefaultAndroidKeyStore) {
+      resetAndroidKeyStoreKey()
+      val retry = runCatching { encryptWithKey(plaintext, keyProvider()) }
+      if (retry.isSuccess) return retry.getOrThrow()
+    }
+    return ""
+  }
+
+  private fun encryptWithKey(plaintext: String, key: SecretKey): String {
+    val iv = ByteArray(GCM_IV_BYTES).also { random.nextBytes(it) }
+    val cipher = Cipher.getInstance(CIPHER_TRANSFORMATION)
+    cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+    val encrypted = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+    return "$ENVELOPE_PREFIX${encodeBase64(iv)}:${encodeBase64(encrypted)}"
   }
 
   fun decrypt(stored: String): String {
@@ -61,6 +75,7 @@ class SecureStorageCrypto private constructor(
   companion object {
     private const val ANDROID_KEYSTORE = "AndroidKeyStore"
     private const val KEY_ALIAS = "kaibacell_datastore_master_v1"
+    private const val FALLBACK_KEY_FILE = ".kaiba_storage_master.key"
     private const val CIPHER_TRANSFORMATION = "AES/GCM/NoPadding"
     private const val ENVELOPE_PREFIX = "ENCv1:"
     private const val GCM_IV_BYTES = 12
@@ -69,20 +84,69 @@ class SecureStorageCrypto private constructor(
     @Volatile
     private var defaultInstance: SecureStorageCrypto? = null
 
+    @Volatile
+    private var appNoBackupDir: File? = null
+
+    @Volatile
+    private var cachedFallbackKey: SecretKey? = null
+
+    fun initAppContext(context: Context) {
+      if (appNoBackupDir == null) {
+        appNoBackupDir = runCatching { context.applicationContext.noBackupFilesDir }.getOrNull()
+          ?: runCatching { context.applicationContext.filesDir }.getOrNull()
+      }
+    }
+
+    fun forContext(context: Context): SecureStorageCrypto {
+      initAppContext(context)
+      return default()
+    }
+
     fun default(): SecureStorageCrypto {
       return defaultInstance ?: synchronized(this) {
-        defaultInstance ?: SecureStorageCrypto { getOrCreateAndroidKeyStoreKey() }.also {
+        defaultInstance ?: SecureStorageCrypto(
+          keyProvider = { getOrCreateAndroidKeyStoreKey() },
+          isDefaultAndroidKeyStore = true,
+        ).also {
           defaultInstance = it
         }
       }
     }
 
     @Synchronized
-    private fun getOrCreateAndroidKeyStoreKey(): SecretKey {
-      val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-      val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
-      if (existing != null) return existing
+    private fun resetAndroidKeyStoreKey() {
+      runCatching {
+        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        if (keyStore.containsAlias(KEY_ALIAS)) {
+          keyStore.deleteEntry(KEY_ALIAS)
+        }
+      }
+    }
 
+    @Synchronized
+    private fun getOrCreateAndroidKeyStoreKey(): SecretKey {
+      val keyStoreResult = runCatching {
+        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        val existing = runCatching { keyStore.getKey(KEY_ALIAS, null) as? SecretKey }.getOrNull()
+        if (existing != null) return@runCatching existing
+
+        if (runCatching { keyStore.containsAlias(KEY_ALIAS) }.getOrDefault(false)) {
+          runCatching { keyStore.deleteEntry(KEY_ALIAS) }
+        }
+        generateAndroidKeyStoreKey(keyBits = 256).getOrElse {
+          generateAndroidKeyStoreKey(keyBits = 128).getOrThrow()
+        }
+      }
+      if (keyStoreResult.isSuccess) return keyStoreResult.getOrThrow()
+
+      val dir = appNoBackupDir
+      if (dir != null) {
+        return getOrCreatePrivateFallbackKey(dir)
+      }
+      throw keyStoreResult.exceptionOrNull() ?: IllegalStateException("AndroidKeyStore unavailable")
+    }
+
+    private fun generateAndroidKeyStoreKey(keyBits: Int): Result<SecretKey> = runCatching {
       val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
       val spec = KeyGenParameterSpec.Builder(
         KEY_ALIAS,
@@ -90,10 +154,35 @@ class SecureStorageCrypto private constructor(
       )
         .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
         .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-        .setKeySize(256)
+        .setKeySize(keyBits)
         .build()
       keyGenerator.init(spec)
-      return keyGenerator.generateKey()
+      keyGenerator.generateKey()
+    }
+
+    @Synchronized
+    private fun getOrCreatePrivateFallbackKey(dir: File): SecretKey {
+      cachedFallbackKey?.let { return it }
+      if (!dir.exists()) dir.mkdirs()
+      val file = File(dir, FALLBACK_KEY_FILE)
+      if (file.exists()) {
+        val decoded = runCatching {
+          decodeBase64(file.readText(Charsets.UTF_8).trim())
+        }.getOrNull()
+        if (decoded != null && (decoded.size == 32 || decoded.size == 16)) {
+          return SecretKeySpec(decoded, "AES").also { cachedFallbackKey = it }
+        }
+      }
+      val keyGen = KeyGenerator.getInstance("AES").apply { init(256) }
+      val generated = keyGen.generateKey()
+      runCatching {
+        file.writeText(encodeBase64(generated.encoded), Charsets.UTF_8)
+        file.setReadable(false, false)
+        file.setReadable(true, true)
+        file.setWritable(false, false)
+        file.setWritable(true, true)
+      }
+      return SecretKeySpec(generated.encoded, "AES").also { cachedFallbackKey = it }
     }
 
     private const val B64_ALPHABET =

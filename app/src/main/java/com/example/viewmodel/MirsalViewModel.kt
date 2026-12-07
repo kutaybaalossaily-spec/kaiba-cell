@@ -310,4 +310,6 @@ class MirsalViewModel(application: Application) : AndroidViewModel(application) 
   fun dismissStatusBanner() = engine.dismissStatusBanner()
 
   fun cleanupTransientUiOnDestroy() = engine.cleanupTransientUiOnDestroy()
+
+  fun ensurePreferencesHydrated() = engine.ensurePreferencesHydrated()
 }

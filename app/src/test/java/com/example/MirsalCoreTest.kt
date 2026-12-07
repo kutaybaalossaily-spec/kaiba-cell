@@ -747,4 +747,31 @@ class MirsalCoreTest {
     }
     assertTrue(subFailed)
   }
+
+  @Test
+  fun `kaiba engine startup always completes preference hydration and activity clears FLAG_SECURE`() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    com.example.crypto.SecureStorageCrypto.initAppContext(context)
+    val engine = com.example.service.KaibaCellEngine.getInstance(context)
+
+    val hydratedState = kotlinx.coroutines.withTimeout(5_000L) {
+      engine.uiState.first { it.isPreferencesHydrated }
+    }
+    assertTrue(hydratedState.isPreferencesHydrated)
+
+    val controller = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).create().start().resume()
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    val activity = controller.get()
+    val initialFlags = activity.window?.attributes?.flags ?: 0
+    assertEquals(0, initialFlags and android.view.WindowManager.LayoutParams.FLAG_SECURE)
+
+    // Even if FLAG_SECURE is set externally before a lifecycle transition, onResume/onPause clear it
+    activity.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+    controller.pause().resume()
+    val clearedFlags = activity.window?.attributes?.flags ?: 0
+    assertEquals(0, clearedFlags and android.view.WindowManager.LayoutParams.FLAG_SECURE)
+
+    controller.pause().stop().destroy()
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+  }
 }

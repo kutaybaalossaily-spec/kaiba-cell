@@ -7,6 +7,7 @@
     <cloud-backup>
         <exclude domain="file" path="datastore/mirsal_decentralized.preferences_pb" />
         <exclude domain="file" path="datastore/mirsal_subscribers.preferences_pb" />
+        <exclude domain="file" path=".kaiba_storage_master.key" />
         <exclude domain="file" path="mirsal_workspace.json" />
         <exclude domain="file" path="mirsal_workspace.tmp" />
         <exclude domain="file" path="attachments" />
@@ -16,6 +17,7 @@
     <device-transfer>
         <exclude domain="file" path="datastore/mirsal_decentralized.preferences_pb" />
         <exclude domain="file" path="datastore/mirsal_subscribers.preferences_pb" />
+        <exclude domain="file" path=".kaiba_storage_master.key" />
         <exclude domain="file" path="mirsal_workspace.json" />
         <exclude domain="file" path="mirsal_workspace.tmp" />
         <exclude domain="file" path="attachments" />

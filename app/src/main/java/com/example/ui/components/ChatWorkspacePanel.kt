@@ -1,7 +1,5 @@
 package com.example.ui.components
 
-import android.app.Activity
-import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -805,18 +803,6 @@ fun ChatWorkspacePanel(
       ),
     ) {
       BackHandler { closeAndConsumeViewOnce() }
-      DisposableEffect(voAtt.id) {
-        val window = (context as? Activity)?.window
-        val hadSecureFlag = ((window?.attributes?.flags ?: 0) and WindowManager.LayoutParams.FLAG_SECURE) != 0
-        if (!hadSecureFlag) {
-          window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        }
-        onDispose {
-          if (!hadSecureFlag) {
-            window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-          }
-        }
-      }
       Box(
         modifier = Modifier
           .fillMaxSize()

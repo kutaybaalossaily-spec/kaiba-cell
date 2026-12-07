@@ -11,6 +11,7 @@ import android.widget.Toast
 import androidx.core.content.ContextCompat
 import com.example.crypto.DecentralizedIdentityCrypto
 import com.example.crypto.LocalCryptoIdentity
+import com.example.crypto.SecureStorageCrypto
 import com.example.data.DecentralizedRepository
 import com.example.data.SubscriberRepository
 import com.example.data.WorkspaceRepository
@@ -100,8 +101,9 @@ class KaibaCellEngine private constructor(private val appContext: Context) {
   @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
   private val mediaDispatcher = Dispatchers.Default.limitedParallelism(1)
 
-  private val subscriberRepo = SubscriberRepository(appContext)
-  private val decentralizedRepo = DecentralizedRepository(appContext)
+  private val storageCrypto = SecureStorageCrypto.forContext(appContext)
+  private val subscriberRepo = SubscriberRepository(appContext, storageCrypto)
+  private val decentralizedRepo = DecentralizedRepository(appContext, storageCrypto)
   private val workspaceRepo = WorkspaceRepository(appContext)
   val webRtcEngine = WebRtcEngine(appContext)
   private val wsTransport = WebSocketSignalingTransport()
@@ -223,62 +225,76 @@ class KaibaCellEngine private constructor(private val appContext: Context) {
   init {
     pendingLaunchConversationId = null
     engineScope.launch(Dispatchers.IO) {
-      subscriberRepo.ensureSeeded()
-      val identity = decentralizedRepo.getOrCreateIdentity()
-      localIdentity = identity
+      try {
+        runCatching { subscriberRepo.ensureSeeded() }
+          .onFailure { Log.e("KaibaCellEngine", "subscriberRepo.ensureSeeded failed", it) }
 
-      val snapshot = workspaceRepo.loadWorkspace()
-      val savedAutoLogin = subscriberRepo.autoLoginEnabledFlow.first()
-      val savedName = subscriberRepo.lastDisplayNameFlow.first()
-      val savedCode = subscriberRepo.lastSubscriberCodeFlow.first()
-      val savedCell = subscriberRepo.lastCellKeyFlow.first()
-      val savedAlias = decentralizedRepo.aliasFlow.first()
-      val savedAvatarUri = decentralizedRepo.profileImageUriFlow.first()
-      val savedLanguage = decentralizedRepo.appLanguageFlow.first()
-      val savedTheme = decentralizedRepo.themeModeFlow.first()
-      val savedAppLockEnabled = decentralizedRepo.appLockEnabledFlow.first()
-      val savedHasPin = decentralizedRepo.hasAppLockPinFlow.first()
-      val initialNotifSettings = decentralizedRepo.notificationSettingsFlow.first().copy(
-        hasNotificationPermission = notificationAdapter.hasNotificationPermission(),
-        hasOverlayPermission = notificationAdapter.hasOverlayPermission(),
-        hasFullScreenIntentPermission = notificationAdapter.hasFullScreenIntentPermission(),
-      )
-      notificationAdapter.ensureChannelsCreated(savedLanguage)
-      val nowInit = System.currentTimeMillis()
-      val (cleanedConvs, cleanedMsgs, expiredFiles) = stripExpiredMessages(
-        conversations = snapshot.conversations,
-        messagesByConversation = snapshot.messagesByConversation,
-        nowMillis = nowInit,
-      )
+        val identity = runCatching { decentralizedRepo.getOrCreateIdentity() }
+          .getOrElse { err ->
+            Log.e("KaibaCellEngine", "decentralizedRepo.getOrCreateIdentity failed; using session identity", err)
+            DecentralizedIdentityCrypto.generateIdentity()
+          }
+        localIdentity = identity
 
-      _uiState.update { state ->
-        state.copy(
-          displayName = savedName.ifBlank { state.displayName },
-          currentSubscriberCode = savedCode.ifBlank { state.currentSubscriberCode },
-          cellKey = savedCell.ifBlank { state.cellKey },
-          alias = savedAlias.ifBlank { state.alias },
-          profileImageUri = savedAvatarUri,
-          appLanguage = savedLanguage,
-          themeMode = savedTheme,
-          conversations = cleanedConvs,
-          messagesByConversation = cleanedMsgs,
-          pendingRequests = snapshot.pendingRequests,
-          activeConversationId = null,
-          notificationSettings = initialNotifSettings,
-          appLockEnabled = savedAppLockEnabled,
-          hasAppLockPin = savedHasPin,
-          isPreferencesHydrated = true,
+        val snapshot = runCatching { workspaceRepo.loadWorkspace() }.getOrDefault(WorkspaceSnapshot())
+        val savedAutoLogin = runCatching { subscriberRepo.autoLoginEnabledFlow.first() }.getOrDefault(false)
+        val savedName = runCatching { subscriberRepo.lastDisplayNameFlow.first() }.getOrDefault("")
+        val savedCode = runCatching { subscriberRepo.lastSubscriberCodeFlow.first() }.getOrDefault("")
+        val savedCell = runCatching { subscriberRepo.lastCellKeyFlow.first() }.getOrDefault("")
+        val savedAlias = runCatching { decentralizedRepo.aliasFlow.first() }.getOrDefault("")
+        val savedAvatarUri = runCatching { decentralizedRepo.profileImageUriFlow.first() }.getOrDefault("")
+        val savedLanguage = runCatching { decentralizedRepo.appLanguageFlow.first() }.getOrDefault(AppLanguage.ARABIC)
+        val savedTheme = runCatching { decentralizedRepo.themeModeFlow.first() }.getOrDefault(AppThemeMode.DARK)
+        val savedAppLockEnabled = runCatching { decentralizedRepo.appLockEnabledFlow.first() }.getOrDefault(false)
+        val savedHasPin = runCatching { decentralizedRepo.hasAppLockPinFlow.first() }.getOrDefault(false)
+        val initialNotifSettings = runCatching {
+          decentralizedRepo.notificationSettingsFlow.first().copy(
+            hasNotificationPermission = notificationAdapter.hasNotificationPermission(),
+            hasOverlayPermission = notificationAdapter.hasOverlayPermission(),
+            hasFullScreenIntentPermission = notificationAdapter.hasFullScreenIntentPermission(),
+          )
+        }.getOrDefault(_uiState.value.notificationSettings)
+        runCatching { notificationAdapter.ensureChannelsCreated(savedLanguage) }
+        val nowInit = System.currentTimeMillis()
+        val (cleanedConvs, cleanedMsgs, expiredFiles) = stripExpiredMessages(
+          conversations = snapshot.conversations,
+          messagesByConversation = snapshot.messagesByConversation,
+          nowMillis = nowInit,
         )
-      }
-      if (expiredFiles.isNotEmpty() || cleanedMsgs != snapshot.messagesByConversation) {
-        deleteAttachmentFilesAsync(expiredFiles)
-        persistWorkspaceAsync()
-      }
-      updateShareableCard(identity, _uiState.value.displayName, _uiState.value.alias)
-      hydratePendingOutgoingQueue(cleanedMsgs)
 
-      if (savedAutoLogin && savedName.isNotBlank() && savedCode.isNotBlank()) {
-        unlockRoom()
+        _uiState.update { state ->
+          state.copy(
+            displayName = savedName.ifBlank { state.displayName },
+            currentSubscriberCode = savedCode.ifBlank { state.currentSubscriberCode },
+            cellKey = savedCell.ifBlank { state.cellKey },
+            alias = savedAlias.ifBlank { state.alias },
+            profileImageUri = savedAvatarUri,
+            appLanguage = savedLanguage,
+            themeMode = savedTheme,
+            conversations = cleanedConvs,
+            messagesByConversation = cleanedMsgs,
+            pendingRequests = snapshot.pendingRequests,
+            activeConversationId = null,
+            notificationSettings = initialNotifSettings,
+            appLockEnabled = savedAppLockEnabled,
+            hasAppLockPin = savedHasPin,
+            isPreferencesHydrated = true,
+          )
+        }
+        if (expiredFiles.isNotEmpty() || cleanedMsgs != snapshot.messagesByConversation) {
+          deleteAttachmentFilesAsync(expiredFiles)
+          persistWorkspaceAsync()
+        }
+        updateShareableCard(identity, _uiState.value.displayName, _uiState.value.alias)
+        hydratePendingOutgoingQueue(cleanedMsgs)
+
+        if (savedAutoLogin && savedName.isNotBlank() && savedCode.isNotBlank()) {
+          unlockRoom()
+        }
+      } finally {
+        _uiState.update { state ->
+          if (state.isPreferencesHydrated) state else state.copy(isPreferencesHydrated = true)
+        }
       }
 
       launch {
@@ -422,6 +438,12 @@ class KaibaCellEngine private constructor(private val appContext: Context) {
   }
 
   private fun isEnglish(): Boolean = _uiState.value.appLanguage == AppLanguage.ENGLISH
+
+  fun ensurePreferencesHydrated() {
+    _uiState.update { state ->
+      if (state.isPreferencesHydrated) state else state.copy(isPreferencesHydrated = true)
+    }
+  }
 
   fun ensureStartedInBackground() {
     val state = _uiState.value
