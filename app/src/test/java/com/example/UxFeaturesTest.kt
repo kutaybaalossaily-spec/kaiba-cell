@@ -9,13 +9,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.core.app.RemoteInput
 import androidx.test.core.app.ApplicationProvider
 import com.example.model.AppLanguage
+import com.example.model.AppThemeMode
 import com.example.model.AttachmentInfo
 import com.example.model.BlockedPeer
 import com.example.model.ChatMessage
@@ -27,6 +30,7 @@ import com.example.model.PresenceStatus
 import com.example.notifications.CallNotificationActionReceiver
 import com.example.notifications.DeviceNotificationAdapter
 import com.example.ui.components.ChatWorkspacePanel
+import com.example.ui.screens.SubscriberGateScreen
 import com.example.ui.theme.LocalStrings
 import com.example.ui.theme.MirsalTheme
 import com.example.ui.theme.stringsFor
@@ -210,5 +214,43 @@ class UxFeaturesTest {
     // Test call action
     composeRule.onNodeWithTag("contact_profile_make_call").performClick()
     assertTrue(callStarted)
+  }
+
+  @Test
+  fun `subscriber gate button disables and shows loading indicator while unlocking`() {
+    var clickCount = 0
+    composeRule.setContent {
+      CompositionLocalProvider(LocalStrings provides stringsFor(AppLanguage.ARABIC)) {
+        MirsalTheme(darkTheme = true) {
+          SubscriberGateScreen(
+            displayName = "طارق",
+            alias = "",
+            subscriberCode = "SUB-101",
+            cellKey = "",
+            myPeerId = "",
+            gateError = null,
+            localLanIp = "192.168.1.5",
+            authorizedSubscribers = emptyList(),
+            appLanguage = AppLanguage.ARABIC,
+            themeMode = AppThemeMode.DARK,
+            isUnlocking = true,
+            onDisplayNameChange = {},
+            onAliasChange = {},
+            onSubscriberCodeChange = {},
+            onCellKeyChange = {},
+            onUnlockClick = { clickCount++ },
+            onOpenSubscribersModal = {},
+            onOpenQrModal = {},
+            onImportBackupClick = {},
+            onSetAppLanguage = {},
+            onSetThemeMode = {},
+          )
+        }
+      }
+    }
+
+    composeRule.onNodeWithTag("unlock_room_button").performScrollTo().assertIsDisplayed().assertIsNotEnabled()
+    composeRule.onNodeWithTag("unlock_room_loading").assertIsDisplayed()
+    assertEquals(0, clickCount)
   }
 }

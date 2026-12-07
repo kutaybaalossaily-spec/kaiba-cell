@@ -774,4 +774,29 @@ class MirsalCoreTest {
     controller.pause().stop().destroy()
     org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
   }
+
+  @Test
+  fun `unlockRoom unlocks workspace cleanly and resets isUnlocking`() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    com.example.crypto.SecureStorageCrypto.initAppContext(context)
+    val engine = com.example.service.KaibaCellEngine.getInstance(context)
+    kotlinx.coroutines.withTimeout(5_000L) {
+      engine.uiState.first { it.isPreferencesHydrated }
+    }
+    engine.lockRoom()
+    engine.updateGateInputs(displayName = "طارق", subscriberCode = "SUB-101")
+    engine.unlockRoom()
+
+    val deadline = System.currentTimeMillis() + 5_000L
+    while (System.currentTimeMillis() < deadline && !engine.uiState.value.isUnlocked) {
+      org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+      kotlinx.coroutines.delay(50L)
+    }
+    val unlockedState = engine.uiState.value
+    assertTrue("Expected unlockRoom() to unlock workspace", unlockedState.isUnlocked)
+    assertFalse(unlockedState.isUnlocking)
+    assertNull(unlockedState.gateError)
+    assertTrue(unlockedState.myPeerId.isNotBlank())
+    engine.lockRoom()
+  }
 }

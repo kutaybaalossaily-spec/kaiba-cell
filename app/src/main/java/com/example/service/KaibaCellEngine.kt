@@ -1842,106 +1842,118 @@ class KaibaCellEngine private constructor(private val appContext: Context) {
   }
 
   fun unlockRoom() {
+    Log.d("Login", "Attempting to unlock...")
+    if (_uiState.value.isUnlocking) {
+      Log.d("Login", "Unlock already in progress; ignoring duplicate tap")
+      return
+    }
+
     val name = _uiState.value.displayName.trim()
     val alias = _uiState.value.alias.trim()
     val code = _uiState.value.currentSubscriberCode.trim()
     val cellKey = _uiState.value.cellKey.trim()
     if (name.isEmpty()) {
       _uiState.update {
-        it.copy(gateError = if (isEnglish()) "Please enter a display name" else "يرجى إدخال الاسم المعروض")
+        it.copy(
+          isUnlocking = false,
+          gateError = if (isEnglish()) "Please enter a display name" else "يرجى إدخال الاسم المعروض",
+        )
       }
       return
     }
     if (code.isEmpty()) {
       _uiState.update {
         it.copy(
+          isUnlocking = false,
           gateError = if (isEnglish()) "Please enter an access passcode"
-          else "يرجى إدخال رمز دخول للجلسة (يُقبل أي رمز جديد تلقائياً)"
+          else "يرجى إدخال رمز دخول للجلسة (يُقبل أي رمز جديد تلقائياً)",
         )
       }
       return
     }
 
+    _uiState.update { it.copy(isUnlocking = true, gateError = null) }
+
     engineScope.launch {
-      val matched = subscriberRepo.registerOrUnlockPasscode(
-        codeInput = code,
-        displayName = name,
-        cellKeyInput = cellKey,
-      )
-      if (matched == null) {
-        _uiState.update {
-          it.copy(
-            gateError = if (isEnglish()) "Could not register passcode." else "تعذر تسجيل رمز الدخول. تأكد من كتابة الرمز."
+      try {
+        val matched = try {
+          subscriberRepo.registerOrUnlockPasscode(
+            codeInput = code,
+            displayName = name,
+            cellKeyInput = cellKey,
+          )
+        } catch (e: Exception) {
+          Log.e("Login", "Error: ${e.message}", e)
+          val errMsg = if (isEnglish()) {
+            "Encryption error while saving access passcode. Please try again."
+          } else {
+            "توجد مشكلة في التشفير أثناء تسجيل الدخول. يرجى المحاولة مرة أخرى."
+          }
+          _uiState.update { it.copy(isUnlocking = false, gateError = errMsg) }
+          withContext(Dispatchers.Main) {
+            runCatching { Toast.makeText(appContext, errMsg, Toast.LENGTH_LONG).show() }
+          }
+          return@launch
+        }
+
+        if (matched == null) {
+          _uiState.update {
+            it.copy(
+              isUnlocking = false,
+              gateError = if (isEnglish()) "Could not register passcode." else "تعذر تسجيل رمز الدخول. تأكد من كتابة الرمز.",
+            )
+          }
+          return@launch
+        }
+
+        runCatching {
+          decentralizedRepo.saveProfileMeta(alias = alias)
+        }.onFailure { err ->
+          Log.e("Login", "Error: ${err.message}", err)
+        }
+
+        refreshLanIp()
+        val identity = try {
+          localIdentity ?: decentralizedRepo.getOrCreateIdentity().also { localIdentity = it }
+        } catch (e: Exception) {
+          Log.e("Login", "Error: ${e.message}", e)
+          val errMsg = if (isEnglish()) {
+            "Encryption error while initializing identity. Using recovery key."
+          } else {
+            "حدثت مشكلة في التشفير، تم استخدام هوية احتياطية للدخول."
+          }
+          withContext(Dispatchers.Main) {
+            runCatching { Toast.makeText(appContext, errMsg, Toast.LENGTH_LONG).show() }
+          }
+          DecentralizedIdentityCrypto.generateIdentity().also { localIdentity = it }
+        }
+
+        updateShareableCard(identity, name, alias)
+
+        val enabledRelayUrls = _uiState.value.signaling.relayNodes
+          .filter { it.isEnabled }
+          .map { it.url }
+        runCatching { meshSignaling.start(identity, name, enabledRelayUrls) }
+        runCatching {
+          lanDiscovery.start(
+            myPeerId = identity.peerId,
+            displayName = name,
+            publicKeyBase64 = identity.publicKeyBase64,
+            wsPort = _uiState.value.signaling.localServerPort,
           )
         }
-        return@launch
-      }
-      decentralizedRepo.saveProfileMeta(alias = alias)
-      refreshLanIp()
-      val identity = localIdentity ?: decentralizedRepo.getOrCreateIdentity().also { localIdentity = it }
-      updateShareableCard(identity, name, alias)
+        runCatching { startLocalLanServerInternal(quiet = true) }
+        runCatching { NativeBackgroundBridge.startKeepAlive(appContext, name) }
 
-      val enabledRelayUrls = _uiState.value.signaling.relayNodes
-        .filter { it.isEnabled }
-        .map { it.url }
-      meshSignaling.start(identity, name, enabledRelayUrls)
-      lanDiscovery.start(
-        myPeerId = identity.peerId,
-        displayName = name,
-        publicKeyBase64 = identity.publicKeyBase64,
-        wsPort = _uiState.value.signaling.localServerPort,
-      )
-      startLocalLanServerInternal(quiet = true)
-      NativeBackgroundBridge.startKeepAlive(appContext, name)
+        var updatedConvs = _uiState.value.conversations
+        var updatedMsgs = _uiState.value.messagesByConversation
 
-      var updatedConvs = _uiState.value.conversations
-      var updatedMsgs = _uiState.value.messagesByConversation
-
-      if (updatedConvs.isEmpty()) {
-        val welcomeGroupId = "swarm_general"
-        val welcomeThread = ConversationThread(
-          id = welcomeGroupId,
-          type = ConversationType.SWARM_GROUP,
-          title = if (isEnglish()) "Local Swarm Group" else "مجموعة الشبكة المحلية (Swarm)",
-          members = listOf(
-            SwarmMember(
-              peerId = identity.peerId,
-              displayName = name,
-              isAdmin = true,
-              presence = PresenceStatus.ONLINE,
-            )
-          ),
-          lastMessagePreview = if (isEnglish()) "Decentralized Swarm initialized" else "تم تهيئة سجل Swarm اللامركزي",
-          lastTimestampMillis = System.currentTimeMillis(),
-        )
-        val eventMsg = ChatMessage(
-          id = UUID.randomUUID().toString(),
-          conversationId = welcomeGroupId,
-          senderId = identity.peerId,
-          senderName = if (isEnglish()) "Swarm Log" else "سجل Swarm",
-          text = if (isEnglish()) {
-            "$name created this decentralized group. Add members by Peer ID or start calling directly."
-          } else {
-            "أنشأ $name هذه المجموعة اللامركزية. يمكنك إضافة أعضاء بالمعرّف أو إنشاء مجموعات جديدة والاتصال مباشرة."
-          },
-          timestampMillis = System.currentTimeMillis(),
-          isLocal = false,
-          isSystem = true,
-        )
-        updatedConvs = listOf(welcomeThread)
-        updatedMsgs = mapOf(welcomeGroupId to listOf(eventMsg))
-      }
-
-      if (cellKey.isNotEmpty()) {
-        val slug = cellKey.lowercase().replace(Regex("[^a-z0-9_\\u0600-\\u06FF]"), "_").ifBlank { "cell" }
-        val cellConvId = "cell_$slug"
-        val existingCell = updatedConvs.firstOrNull { it.id == cellConvId }
-        if (existingCell == null) {
-          val cellThread = ConversationThread(
-            id = cellConvId,
+        if (updatedConvs.isEmpty()) {
+          val welcomeGroupId = "swarm_general"
+          val welcomeThread = ConversationThread(
+            id = welcomeGroupId,
             type = ConversationType.SWARM_GROUP,
-            title = if (isEnglish()) "Cell: $cellKey" else "خلية: $cellKey",
-            cellKey = cellKey,
+            title = if (isEnglish()) "Local Swarm Group" else "مجموعة الشبكة المحلية (Swarm)",
             members = listOf(
               SwarmMember(
                 peerId = identity.peerId,
@@ -1950,72 +1962,128 @@ class KaibaCellEngine private constructor(private val appContext: Context) {
                 presence = PresenceStatus.ONLINE,
               )
             ),
-            lastMessagePreview = if (isEnglish()) "Linked to Cell key: $cellKey" else "تم ربط الجلسة بمفتاح الخلية: $cellKey",
+            lastMessagePreview = if (isEnglish()) "Decentralized Swarm initialized" else "تم تهيئة سجل Swarm اللامركزي",
             lastTimestampMillis = System.currentTimeMillis(),
           )
-          val cellEvent = ChatMessage(
+          val eventMsg = ChatMessage(
             id = UUID.randomUUID().toString(),
-            conversationId = cellConvId,
+            conversationId = welcomeGroupId,
             senderId = identity.peerId,
-            senderName = if (isEnglish()) "Cell Log" else "سجل الخلية",
+            senderName = if (isEnglish()) "Swarm Log" else "سجل Swarm",
             text = if (isEnglish()) {
-              "«$name» joined Cell «$cellKey»."
+              "$name created this decentralized group. Add members by Peer ID or start calling directly."
             } else {
-              "انضم «$name» برمز (${matched.code}) إلى الخلية المرتبطة بالمفتاح «$cellKey»."
+              "أنشأ $name هذه المجموعة اللامركزية. يمكنك إضافة أعضاء بالمعرّف أو إنشاء مجموعات جديدة والاتصال مباشرة."
             },
             timestampMillis = System.currentTimeMillis(),
             isLocal = false,
             isSystem = true,
           )
-          updatedConvs = listOf(cellThread) + updatedConvs
-          updatedMsgs = updatedMsgs + (cellConvId to listOf(cellEvent))
-        } else {
-          updatedConvs = updatedConvs.map { conv ->
-            if (conv.id == cellConvId) {
-              val hasMe = conv.members.any { it.peerId == identity.peerId }
-              val nextMembers = if (hasMe) conv.members else {
-                conv.members + SwarmMember(identity.peerId, name, isAdmin = false, presence = PresenceStatus.ONLINE)
-              }
-              conv.copy(cellKey = cellKey, members = nextMembers)
-            } else conv
+          updatedConvs = listOf(welcomeThread)
+          updatedMsgs = mapOf(welcomeGroupId to listOf(eventMsg))
+        }
+
+        if (cellKey.isNotEmpty()) {
+          val slug = cellKey.lowercase().replace(Regex("[^a-z0-9_\\u0600-\\u06FF]"), "_").ifBlank { "cell" }
+          val cellConvId = "cell_$slug"
+          val existingCell = updatedConvs.firstOrNull { it.id == cellConvId }
+          if (existingCell == null) {
+            val cellThread = ConversationThread(
+              id = cellConvId,
+              type = ConversationType.SWARM_GROUP,
+              title = if (isEnglish()) "Cell: $cellKey" else "خلية: $cellKey",
+              cellKey = cellKey,
+              members = listOf(
+                SwarmMember(
+                  peerId = identity.peerId,
+                  displayName = name,
+                  isAdmin = true,
+                  presence = PresenceStatus.ONLINE,
+                )
+              ),
+              lastMessagePreview = if (isEnglish()) "Linked to Cell key: $cellKey" else "تم ربط الجلسة بمفتاح الخلية: $cellKey",
+              lastTimestampMillis = System.currentTimeMillis(),
+            )
+            val cellEvent = ChatMessage(
+              id = UUID.randomUUID().toString(),
+              conversationId = cellConvId,
+              senderId = identity.peerId,
+              senderName = if (isEnglish()) "Cell Log" else "سجل الخلية",
+              text = if (isEnglish()) {
+                "«$name» joined Cell «$cellKey»."
+              } else {
+                "انضم «$name» برمز (${matched.code}) إلى الخلية المرتبطة بالمفتاح «$cellKey»."
+              },
+              timestampMillis = System.currentTimeMillis(),
+              isLocal = false,
+              isSystem = true,
+            )
+            updatedConvs = listOf(cellThread) + updatedConvs
+            updatedMsgs = updatedMsgs + (cellConvId to listOf(cellEvent))
+          } else {
+            updatedConvs = updatedConvs.map { conv ->
+              if (conv.id == cellConvId) {
+                val hasMe = conv.members.any { it.peerId == identity.peerId }
+                val nextMembers = if (hasMe) conv.members else {
+                  conv.members + SwarmMember(identity.peerId, name, isAdmin = false, presence = PresenceStatus.ONLINE)
+                }
+                conv.copy(cellKey = cellKey, members = nextMembers)
+              } else conv
+            }
           }
         }
-      }
 
-      val targetActiveConvId = pendingLaunchConversationId?.takeIf { cid ->
-        updatedConvs.any { it.id == cid }
-      }
-      pendingLaunchConversationId = null
+        val targetActiveConvId = pendingLaunchConversationId?.takeIf { cid ->
+          updatedConvs.any { it.id == cid }
+        }
+        pendingLaunchConversationId = null
 
-      _uiState.update { state ->
-        state.copy(
-          isUnlocked = true,
-          currentSubscriberCode = matched.code,
-          cellKey = cellKey,
-          displayName = name,
-          alias = alias,
-          conversations = updatedConvs,
-          messagesByConversation = updatedMsgs,
-          activeConversationId = targetActiveConvId,
-          gateError = null,
-          connectionStatus = ConnectionStatus.DISCONNECTED,
-        )
+        _uiState.update { state ->
+          state.copy(
+            isUnlocked = true,
+            isUnlocking = false,
+            currentSubscriberCode = matched.code,
+            cellKey = cellKey,
+            displayName = name,
+            alias = alias,
+            conversations = updatedConvs,
+            messagesByConversation = updatedMsgs,
+            activeConversationId = targetActiveConvId,
+            gateError = null,
+            connectionStatus = ConnectionStatus.DISCONNECTED,
+          )
+        }
+        if (!targetActiveConvId.isNullOrBlank()) {
+          markConversationIncomingMessagesAsRead(targetActiveConvId)
+        }
+        pendingInviteDeepLinkUri?.let { pendingUri ->
+          pendingInviteDeepLinkUri = null
+          handleInviteDeepLink(pendingUri)
+        }
+        updateListenerDiagnostics()
+        startDisappearingMessagesCleanupJob()
+        hydratePendingOutgoingQueue(updatedMsgs)
+        if (pendingOutgoingQueue.isNotEmpty()) {
+          triggerPendingQueuePairing()
+          flushPendingOutgoingMessages()
+        }
+        persistWorkspaceAsync()
+      } catch (e: Exception) {
+        Log.e("Login", "Error: ${e.message}", e)
+        val errMsg = if (isEnglish()) {
+          "Encryption or login error: ${e.message ?: "Unknown error"}"
+        } else {
+          "توجد مشكلة في التشفير أو تسجيل الدخول: ${e.message ?: "خطأ غير متوقع"}"
+        }
+        _uiState.update { it.copy(isUnlocking = false, gateError = errMsg) }
+        withContext(Dispatchers.Main) {
+          runCatching { Toast.makeText(appContext, errMsg, Toast.LENGTH_LONG).show() }
+        }
+      } finally {
+        _uiState.update { state ->
+          if (state.isUnlocking) state.copy(isUnlocking = false) else state
+        }
       }
-      if (!targetActiveConvId.isNullOrBlank()) {
-        markConversationIncomingMessagesAsRead(targetActiveConvId)
-      }
-      pendingInviteDeepLinkUri?.let { pendingUri ->
-        pendingInviteDeepLinkUri = null
-        handleInviteDeepLink(pendingUri)
-      }
-      updateListenerDiagnostics()
-      startDisappearingMessagesCleanupJob()
-      hydratePendingOutgoingQueue(updatedMsgs)
-      if (pendingOutgoingQueue.isNotEmpty()) {
-        triggerPendingQueuePairing()
-        flushPendingOutgoingMessages()
-      }
-      persistWorkspaceAsync()
     }
   }
 

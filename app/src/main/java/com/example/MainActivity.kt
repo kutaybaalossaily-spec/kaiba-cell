@@ -581,6 +581,7 @@ fun MirsalAppRoot(
             authorizedSubscribers = uiState.authorizedSubscribers,
             appLanguage = uiState.appLanguage,
             themeMode = uiState.themeMode,
+            isUnlocking = uiState.isUnlocking,
             onDisplayNameChange = { viewModel.updateGateInputs(displayName = it) },
             onAliasChange = { viewModel.updateGateInputs(alias = it) },
             onSubscriberCodeChange = { viewModel.updateGateInputs(subscriberCode = it) },

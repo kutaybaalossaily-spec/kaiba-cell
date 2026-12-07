@@ -414,4 +414,5 @@ data class MirsalUiState(
   val appLockEnabled: Boolean = false,
   val hasAppLockPin: Boolean = false,
   val isPreferencesHydrated: Boolean = false,
+  val isUnlocking: Boolean = false,
 )

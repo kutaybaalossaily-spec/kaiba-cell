@@ -424,6 +424,7 @@ data class ExtraUiStrings(
   val joinedSwarmViaLinkMsg: (String) -> String,
   val imageViewerTitle: String,
   val resetZoomDesc: String,
+  val unlockingWorkspaceLabel: String,
 )
 
 val ArabicStrings = AppStrings(
@@ -826,6 +827,7 @@ val ArabicStrings = AppStrings(
     joinedSwarmViaLinkMsg = { groupName -> "تم الانضمام إلى مجموعة «$groupName» عبر رابط الدعوة" },
     imageViewerTitle = "عارض الصور",
     resetZoomDesc = "إعادة ضبط التكبير",
+    unlockingWorkspaceLabel = "جاري تسجيل الدخول...",
   ),
 )
 
@@ -1229,6 +1231,7 @@ val EnglishStrings = AppStrings(
     joinedSwarmViaLinkMsg = { groupName -> "Joined group \"$groupName\" via invite link" },
     imageViewerTitle = "Image Viewer",
     resetZoomDesc = "Reset zoom",
+    unlockingWorkspaceLabel = "Signing in...",
   ),
 )
 
