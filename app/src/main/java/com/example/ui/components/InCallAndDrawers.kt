@@ -1,11 +1,5 @@
 package com.example.ui.components
 
-import android.content.Intent
-import android.net.Uri
-import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -15,7 +9,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,18 +19,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.AddAPhoto
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.InsertDriveFile
-import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.QrCode2
-import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -59,7 +49,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -83,8 +72,6 @@ fun DetailsDrawerPanel(
   onAddMemberToSwarm: (String, (String?) -> Unit) -> Unit,
   onToggleMemberAdmin: (String) -> Unit,
   onRemoveMemberFromSwarm: (String) -> Unit,
-  onUpdateGroupAvatar: (Uri) -> Unit = {},
-  onBuildSwarmInviteLink: (ConversationThread) -> String = { "kaibacell://join?id=${it.id}" },
   onToggleMute: () -> Unit,
   onClearMessages: () -> Unit,
   onLeaveOrDeleteConversation: () -> Unit,
@@ -93,23 +80,12 @@ fun DetailsDrawerPanel(
   onClose: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
-  val context = LocalContext.current
   val clipboard = LocalClipboardManager.current
   var inviteInput by remember { mutableStateOf("") }
   var inviteError by remember { mutableStateOf<String?>(null) }
-  var generatedInviteLink by remember(conversation.id) { mutableStateOf<String?>(null) }
 
   val colors = MirsalTheme.colors
   val strings = LocalStrings.current
-
-  val groupAvatarPicker = rememberLauncherForActivityResult(
-    contract = ActivityResultContracts.PickVisualMedia(),
-  ) { uri ->
-    if (uri != null) {
-      onUpdateGroupAvatar(uri)
-      Toast.makeText(context, strings.extra.groupPhotoUpdatedToast, Toast.LENGTH_SHORT).show()
-    }
-  }
 
   val sharedMediaMessages = remember(messages) {
     messages.filter { it.attachment != null && !it.attachment.isViewOnce }
@@ -199,63 +175,6 @@ fun DetailsDrawerPanel(
         }
       }
     } else {
-      Surface(
-        shape = MaterialTheme.shapes.medium,
-        color = colors.card,
-        border = BorderStroke(1.dp, colors.border),
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Column(
-          modifier = Modifier.padding(12.dp),
-          verticalArrangement = Arrangement.spacedBy(10.dp),
-          horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-          PeerAvatar(
-            title = conversation.title,
-            seed = conversation.id,
-            imageUri = conversation.avatarUri.ifBlank { null },
-            isGroup = true,
-            size = 64.dp,
-            borderColor = colors.card,
-            modifier = Modifier.testTag("swarm_details_avatar"),
-          )
-          Text(
-            text = conversation.title,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            color = colors.textPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-          OutlinedButton(
-            onClick = {
-              groupAvatarPicker.launch(
-                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-              )
-            },
-            shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(1.dp, colors.accentLavender.copy(alpha = 0.55f)),
-            modifier = Modifier
-              .fillMaxWidth()
-              .heightIn(min = 48.dp)
-              .testTag("swarm_change_avatar_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Rounded.AddAPhoto,
-              contentDescription = null,
-              tint = colors.accentLavender,
-              modifier = Modifier.size(18.dp),
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-              text = if (conversation.avatarUri.isBlank()) strings.extra.chooseGroupPhotoBtn else strings.extra.changeGroupPhotoBtn,
-              color = colors.accentLavender,
-              fontWeight = FontWeight.SemiBold,
-            )
-          }
-        }
-      }
-
       if (conversation.cellKey.isNotBlank()) {
         Surface(
           shape = MaterialTheme.shapes.small,
@@ -275,104 +194,6 @@ fun DetailsDrawerPanel(
               color = colors.accentTeal,
               fontWeight = FontWeight.Bold,
             )
-          }
-        }
-      }
-
-      // Group Invite Link Card
-      Surface(
-        shape = MaterialTheme.shapes.medium,
-        color = colors.card,
-        border = BorderStroke(1.dp, colors.border),
-        modifier = Modifier.fillMaxWidth(),
-      ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          Button(
-            onClick = { generatedInviteLink = onBuildSwarmInviteLink(conversation) },
-            colors = ButtonDefaults.buttonColors(
-              containerColor = colors.accentLavender,
-              contentColor = colors.onAccent,
-            ),
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier
-              .fillMaxWidth()
-              .heightIn(min = 48.dp)
-              .testTag("create_swarm_invite_link_button"),
-          ) {
-            Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(strings.extra.createInviteLinkBtn, fontWeight = FontWeight.Bold)
-          }
-
-          val activeInviteLink = generatedInviteLink
-          if (!activeInviteLink.isNullOrBlank()) {
-            Text(
-              text = strings.extra.swarmInviteLinkTitle,
-              style = MaterialTheme.typography.labelMedium,
-              color = colors.accentTeal,
-              fontWeight = FontWeight.Bold,
-            )
-            Surface(
-              shape = RoundedCornerShape(10.dp),
-              color = colors.cardElevated,
-              border = BorderStroke(1.dp, colors.border),
-              modifier = Modifier.fillMaxWidth(),
-            ) {
-              Text(
-                text = activeInviteLink,
-                fontFamily = JetBrainsMonoFamily,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textPrimary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                  .padding(10.dp)
-                  .testTag("swarm_invite_link_text"),
-              )
-            }
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              OutlinedButton(
-                onClick = {
-                  clipboard.setText(AnnotatedString(activeInviteLink))
-                  Toast.makeText(context, strings.extra.swarmInviteLinkCopiedToast, Toast.LENGTH_SHORT).show()
-                },
-                modifier = Modifier
-                  .weight(1f)
-                  .heightIn(min = 48.dp)
-                  .testTag("copy_swarm_invite_link_button"),
-              ) {
-                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(strings.copyShortBtn, style = MaterialTheme.typography.labelMedium)
-              }
-              Button(
-                onClick = {
-                  val shareText = strings.extra.shareSwarmInviteMsg(conversation.title, activeInviteLink)
-                  val intent = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_TEXT, shareText)
-                  }
-                  runCatching {
-                    context.startActivity(Intent.createChooser(intent, strings.extra.swarmInviteLinkTitle))
-                  }
-                },
-                colors = ButtonDefaults.buttonColors(
-                  containerColor = colors.accentTeal,
-                  contentColor = colors.onAccent,
-                ),
-                modifier = Modifier
-                  .weight(1f)
-                  .heightIn(min = 48.dp)
-                  .testTag("share_swarm_invite_link_button"),
-              ) {
-                Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(strings.extra.shareViaAppsBtn, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-              }
-            }
           }
         }
       }

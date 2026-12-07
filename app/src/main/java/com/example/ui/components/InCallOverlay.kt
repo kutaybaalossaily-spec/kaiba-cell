@@ -274,9 +274,6 @@ fun InCallOverlay(
           )
         }
       }
-      val avatarByPeerId = remember(contacts) {
-        contacts.associate { it.peerId.lowercase() to it.avatarBase64 }
-      }
       val columns = when {
         gridParticipants.size <= 2 -> 1
         maxWidth >= 720.dp && gridParticipants.size >= 5 -> 3
@@ -302,7 +299,7 @@ fun InCallOverlay(
           contentType = { "participant_tile" },
         ) { participant ->
           val remoteTileAvatar = if (participant.isLocal) null else {
-            avatarByPeerId[participant.peerId.lowercase()]
+            contacts.firstOrNull { it.peerId.equals(participant.peerId, ignoreCase = true) }?.avatarBase64
           }
           ParticipantGridTile(
             participant = participant,

@@ -1,16 +1,10 @@
 package com.example.ui.components
 
+import android.app.Activity
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -27,14 +21,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -83,12 +75,9 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -98,33 +87,24 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -140,22 +120,17 @@ import com.example.model.ConversationThread
 import com.example.model.ConversationType
 import com.example.model.MessageDeliveryState
 import com.example.model.MirsalUiState
-import com.example.model.PresenceStatus
-import com.example.model.SwarmMember
-import com.example.model.VoiceRecordingState
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalStrings
 import com.example.ui.theme.MirsalTheme
 import com.example.ui.theme.formatLocalizedTime
 import com.example.ui.theme.presenceLabel
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
 private val QUICK_REACTIONS = listOf("👍", "❤️", "😂", "🔥", "👏")
-private val MENTION_TRIGGER_REGEX = Regex("(?:^|\\s)@([^\\s@]*)$")
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -183,12 +158,9 @@ fun ChatWorkspacePanel(
   onDeleteMessage: (String) -> Unit = {},
   onSetDisappearingDuration: (Long) -> Unit = {},
   onSavePeerToContacts: () -> Unit = {},
-  onBlockPeer: (String, String) -> Unit = { _, _ -> },
-  onUnblockPeer: (String) -> Unit = {},
   onTogglePlayAttachment: (AttachmentInfo) -> Unit,
   onDownloadAttachment: (AttachmentInfo) -> Unit = {},
   onMarkViewOnceOpened: (String, String) -> Unit = { _, _ -> },
-  onMentionMemberSelected: (peerId: String, displayName: String) -> Unit = { _, _ -> },
   modifier: Modifier = Modifier,
 ) {
   val colors = MirsalTheme.colors
@@ -247,17 +219,7 @@ fun ChatWorkspacePanel(
   var editingTargetMessage by remember(activeConversation.id) { mutableStateOf<ChatMessage?>(null) }
   var editMessageDraft by remember(activeConversation.id) { mutableStateOf("") }
   var showDisappearingSheet by remember(activeConversation.id) { mutableStateOf(false) }
-  var showContactProfileSheet by remember(activeConversation.id) { mutableStateOf(false) }
   var viewingViewOnceTarget by remember(activeConversation.id) { mutableStateOf<Pair<ChatMessage, AttachmentInfo>?>(null) }
-
-  LaunchedEffect(uiState.replyingToMessage?.id) {
-    if (uiState.replyingToMessage != null) {
-      runCatching {
-        inputFocusRequester.requestFocus()
-        keyboardController?.show()
-      }
-    }
-  }
 
   LaunchedEffect(activeConversation.id, messages.size, lastMessageId) {
     if (messages.isNotEmpty()) {
@@ -296,127 +258,480 @@ fun ChatWorkspacePanel(
     }
   }
 
-  val onOpenMessageActions = remember<(ChatMessage) -> Unit> {
-    { msg -> actionTargetMessage = msg }
-  }
-  val onOpenViewOnceViewer = remember<(ChatMessage, AttachmentInfo) -> Unit> {
-    { msg, att ->
-      if (!msg.isLocal && att.isViewOnce && !att.isOpened && att.localPathOrUri.isNotBlank()) {
-        viewingViewOnceTarget = msg to att
-      }
-    }
-  }
-  val onOpenHeaderProfileOrDetails = remember(activeConversation.type, onToggleDetailsDrawer) {
-    {
-      if (activeConversation.type == ConversationType.DIRECT) {
-        showContactProfileSheet = true
-      } else {
-        onToggleDetailsDrawer()
-      }
-    }
-  }
-  val onOpenDisappearingSheet = remember { { showDisappearingSheet = true } }
-  val activePeerAvatarBase64 = remember(activeConversation.peerId, activeConversation.type, uiState.contacts) {
-    if (activeConversation.type == ConversationType.SWARM_GROUP || activeConversation.peerId.isBlank()) {
-      null
-    } else {
-      uiState.contacts.firstOrNull {
-        it.peerId.equals(activeConversation.peerId, ignoreCase = true)
-      }?.avatarBase64
-    }
-  }
-  val onScrollToPinned = remember(pinnedMessage?.id, messages) {
-    {
-      pinnedMessage?.let { pinned ->
-        val idx = messages.indexOfFirst { it.id == pinned.id }
-        if (idx >= 0) {
-          coroutineScope.launch { listState.animateScrollToItem(idx) }
-        }
-      }
-      Unit
-    }
-  }
-
   Column(
     modifier = modifier
       .fillMaxSize()
       .background(colors.chatCanvas),
   ) {
-    ChatHeaderBar(
-      title = activeConversation.title,
-      seed = activeConversation.peerId.ifBlank { activeConversation.id },
-      groupAvatarUri = if (activeConversation.type == ConversationType.SWARM_GROUP) activeConversation.avatarUri.ifBlank { null } else null,
-      peerAvatarBase64 = activePeerAvatarBase64,
-      presence = activeConversation.presence,
-      isGroup = activeConversation.type == ConversationType.SWARM_GROUP,
-      memberCount = activeConversation.members.size,
-      cellKey = activeConversation.cellKey,
-      disappearingDurationMillis = activeConversation.disappearingDurationMillis,
-      showBackButton = showBackButton,
-      showDetailsDrawer = uiState.showDetailsDrawer,
-      typingBannerText = typingBannerText,
-      appLanguage = uiState.appLanguage,
-      onBackToSidebar = onBackToSidebar,
-      onOpenProfileOrDetails = onOpenHeaderProfileOrDetails,
-      onStartAudioCall = onStartAudioCall,
-      onStartVideoCall = onStartVideoCall,
-      onOpenDisappearingSheet = onOpenDisappearingSheet,
-      onToggleDetailsDrawer = onToggleDetailsDrawer,
-    )
+    // Clean Chat Header Bar
+    Surface(
+      color = colors.surface,
+      border = BorderStroke(1.dp, colors.divider),
+      shadowElevation = if (colors.isDark) 0.dp else 2.dp,
+    ) {
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        if (showBackButton) {
+          IconButton(
+            onClick = onBackToSidebar,
+            modifier = Modifier.size(48.dp).testTag("chat_back_button"),
+          ) {
+            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = strings.backToChatsDesc, tint = colors.textPrimary)
+          }
+        }
 
-    UnsavedPeerPromptBar(
-      visible = isDirectPeerUnsaved,
-      onSavePeerToContacts = onSavePeerToContacts,
-    )
+        val activePeerAvatarBase64 = remember(activeConversation.peerId, activeConversation.type, uiState.contacts) {
+          if (activeConversation.type == ConversationType.SWARM_GROUP || activeConversation.peerId.isBlank()) {
+            null
+          } else {
+            uiState.contacts.firstOrNull {
+              it.peerId.equals(activeConversation.peerId, ignoreCase = true)
+            }?.avatarBase64
+          }
+        }
+        PeerAvatar(
+          title = activeConversation.title,
+          seed = activeConversation.peerId.ifBlank { activeConversation.id },
+          avatarBase64 = activePeerAvatarBase64,
+          presence = if (activeConversation.type == ConversationType.SWARM_GROUP) null else activeConversation.presence,
+          isGroup = activeConversation.type == ConversationType.SWARM_GROUP,
+          size = 42.dp,
+          showPresenceDot = activeConversation.type != ConversationType.SWARM_GROUP,
+          borderColor = colors.surface,
+        )
 
-    PinnedMessageBanner(
-      pinnedMessage = pinnedMessage,
-      onScrollToPinned = onScrollToPinned,
-      onUnpinMessage = onTogglePinMessage,
-    )
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = activeConversation.title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = colors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            if (typingBannerText != null) {
+              Text(
+                text = typingBannerText,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = colors.accentTeal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.testTag("chat_typing_indicator"),
+              )
+            } else if (activeConversation.type == ConversationType.SWARM_GROUP) {
+              Text(
+                text = strings.swarmGroupMeta(activeConversation.members.size, activeConversation.cellKey),
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.accentLavender,
+              )
+            } else {
+              PresenceDot(presence = activeConversation.presence, size = 8.dp, borderColor = colors.surface)
+              Text(
+                text = presenceLabel(activeConversation.presence, uiState.appLanguage),
+                style = MaterialTheme.typography.labelSmall,
+                color = if (activeConversation.presence == com.example.model.PresenceStatus.ONLINE) {
+                  colors.statusConnected
+                } else {
+                  colors.textSecondary
+                },
+              )
+            }
+          }
+        }
 
-    ChatMessagesStream(
-      listState = listState,
-      messages = messages,
-      unreadAnchorMessageId = uiState.unreadAnchorMessageId,
-      pinnedMessageId = activeConversation.pinnedMessageId,
-      playingAttachmentId = uiState.playingAttachmentId,
-      appLanguage = uiState.appLanguage,
-      isGroup = activeConversation.type == ConversationType.SWARM_GROUP,
-      myPeerId = uiState.myPeerId,
-      myDisplayName = uiState.displayName,
-      myAlias = uiState.alias,
-      groupMembers = if (activeConversation.type == ConversationType.SWARM_GROUP) activeConversation.members else emptyList(),
-      onReplyToMessage = onReplyToMessage,
-      onOpenMessageActions = onOpenMessageActions,
-      onToggleReaction = onToggleReaction,
-      onTogglePlayAttachment = onTogglePlayAttachment,
-      onDownloadAttachment = onDownloadAttachment,
-      onOpenViewOnce = onOpenViewOnceViewer,
-      modifier = Modifier
-        .weight(1f)
-        .fillMaxWidth(),
-    )
+        IconButton(
+          onClick = onStartAudioCall,
+          modifier = Modifier.size(48.dp).testTag("header_audio_call_button"),
+        ) {
+          androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr
+          ) {
+            Icon(Icons.Rounded.Call, contentDescription = strings.audioCallDesc, tint = colors.accentTeal)
+          }
+        }
+        IconButton(
+          onClick = onStartVideoCall,
+          modifier = Modifier.size(48.dp).testTag("header_video_call_button"),
+        ) {
+          androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr
+          ) {
+            Icon(Icons.Rounded.Videocam, contentDescription = strings.videoCallDesc, tint = colors.accentSky)
+          }
+        }
+        IconButton(
+          onClick = { showDisappearingSheet = true },
+          modifier = Modifier.size(48.dp).testTag("header_disappearing_timer_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Timer,
+            contentDescription = strings.extra.disappearingTimerDesc,
+            tint = if (activeConversation.disappearingDurationMillis > 0L) colors.accentTeal else colors.textSecondary,
+          )
+        }
+        IconButton(
+          onClick = onToggleDetailsDrawer,
+          modifier = Modifier.size(48.dp).testTag("header_details_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Info,
+            contentDescription = strings.detailsAndMembersDesc,
+            tint = if (uiState.showDetailsDrawer) colors.accentTeal else colors.textSecondary,
+          )
+        }
+      }
+    }
 
-    ChatComposerBar(
-      conversationTitle = activeConversation.title,
-      isGroup = activeConversation.type == ConversationType.SWARM_GROUP,
-      members = activeConversation.members,
-      myPeerId = uiState.myPeerId,
-      draftMessage = uiState.draftMessage,
-      replyingToMessage = uiState.replyingToMessage,
-      voiceRecording = uiState.voiceRecording,
-      inputFocusRequester = inputFocusRequester,
-      keyboardController = keyboardController,
-      onDraftChange = onDraftChange,
-      onSendMessage = onSendMessage,
-      onAttachFileClick = onAttachFileClick,
-      onStartVoiceRecording = onStartVoiceRecording,
-      onStopAndSendVoiceNote = onStopAndSendVoiceNote,
-      onCancelVoiceRecording = onCancelVoiceRecording,
-      onCancelReply = onCancelReply,
-      onMentionMemberSelected = onMentionMemberSelected,
-    )
+    // Add-to-Contacts prompt bar for unsaved direct peers
+    AnimatedVisibility(visible = isDirectPeerUnsaved) {
+      Surface(
+        color = colors.cardElevated,
+        border = BorderStroke(1.dp, colors.accentTeal.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Text(
+            text = strings.extra.unsavedPeerHint,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+          )
+          Button(
+            onClick = onSavePeerToContacts,
+            colors = ButtonDefaults.buttonColors(
+              containerColor = colors.accentTeal,
+              contentColor = colors.onAccent,
+            ),
+            shape = RoundedCornerShape(12.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp),
+            modifier = Modifier
+              .height(48.dp)
+              .testTag("chat_add_to_contacts_button"),
+          ) {
+            Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+              text = strings.extra.addToContactsBtn,
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.Bold,
+            )
+          }
+        }
+      }
+    }
+
+    // Pinned Message Banner
+    AnimatedVisibility(visible = pinnedMessage != null) {
+      pinnedMessage?.let { pinned ->
+        Surface(
+          color = colors.cardElevated,
+          border = BorderStroke(1.dp, colors.accentLavender.copy(alpha = 0.45f)),
+          modifier = Modifier
+            .fillMaxWidth()
+            .clickable {
+              val idx = messages.indexOfFirst { it.id == pinned.id }
+              if (idx >= 0) {
+                coroutineScope.launch { listState.animateScrollToItem(idx) }
+              }
+            }
+            .testTag("pinned_message_banner"),
+        ) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.PushPin,
+              contentDescription = null,
+              tint = colors.accentLavender,
+              modifier = Modifier.size(18.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = strings.extra.pinnedMessageBannerTitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.accentLavender,
+                fontWeight = FontWeight.Bold,
+              )
+              Text(
+                text = pinned.text.ifBlank { pinned.attachment?.fileName.orEmpty() },
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+            IconButton(
+              onClick = { onTogglePinMessage(pinned.id) },
+              modifier = Modifier.size(48.dp).testTag("unpin_banner_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = strings.extra.unpinMessageDesc,
+                tint = colors.textSecondary,
+                modifier = Modifier.size(18.dp),
+              )
+            }
+          }
+        }
+      }
+    }
+
+    // Message Stream
+    LazyColumn(
+      state = listState,
+      modifier = Modifier.weight(1f).fillMaxWidth(),
+      contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      items(
+        items = messages,
+        key = { it.id },
+        contentType = { if (it.isSystem) "system" else "message" },
+      ) { msg ->
+        if (msg.id == uiState.unreadAnchorMessageId) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(vertical = 8.dp)
+              .testTag("unread_messages_separator"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            HorizontalDivider(
+              modifier = Modifier.weight(1f),
+              color = colors.accentTeal.copy(alpha = 0.45f),
+            )
+            Surface(
+              shape = RoundedCornerShape(50),
+              color = colors.accentTealSurface,
+              border = BorderStroke(1.dp, colors.accentTeal.copy(alpha = 0.45f)),
+            ) {
+              Text(
+                text = strings.extra.unreadMessagesSeparator,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = colors.accentTeal,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+              )
+            }
+            HorizontalDivider(
+              modifier = Modifier.weight(1f),
+              color = colors.accentTeal.copy(alpha = 0.45f),
+            )
+          }
+        }
+
+        if (msg.isSystem) {
+          Box(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.Center,
+          ) {
+            Surface(
+              shape = RoundedCornerShape(50),
+              color = colors.card,
+              border = BorderStroke(1.dp, colors.border),
+              shadowElevation = if (colors.isDark) 0.dp else 1.dp,
+            ) {
+              Text(
+                text = msg.text,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textSecondary,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+              )
+            }
+          }
+        } else {
+          ChatMessageBubble(
+            message = msg,
+            language = uiState.appLanguage,
+            isGroup = activeConversation.type == ConversationType.SWARM_GROUP,
+            isPinned = activeConversation.pinnedMessageId == msg.id,
+            isPlayingAudio = uiState.playingAttachmentId == msg.attachment?.id,
+            onReply = { onReplyToMessage(msg) },
+            onLongClick = { actionTargetMessage = msg },
+            onToggleReaction = { emoji -> onToggleReaction(msg.id, emoji) },
+            onTogglePlayAttachment = { msg.attachment?.let(onTogglePlayAttachment) },
+            onDownloadAttachment = { msg.attachment?.let(onDownloadAttachment) },
+            onOpenViewOnce = { att ->
+              if (!msg.isLocal && att.isViewOnce && !att.isOpened && att.localPathOrUri.isNotBlank()) {
+                viewingViewOnceTarget = msg to att
+              }
+            },
+          )
+        }
+      }
+    }
+
+    // Composer Bar
+    Surface(
+      color = colors.surface,
+      border = BorderStroke(1.dp, colors.divider),
+    ) {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        uiState.replyingToMessage?.let { reply ->
+          Surface(
+            shape = MaterialTheme.shapes.small,
+            color = colors.cardElevated,
+            border = BorderStroke(1.dp, colors.accentTeal.copy(alpha = 0.45f)),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = strings.replyToSender(reply.senderName),
+                  style = MaterialTheme.typography.labelSmall,
+                  color = colors.accentTeal,
+                  fontWeight = FontWeight.Bold,
+                )
+                Text(
+                  text = reply.text,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = colors.textSecondary,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+              IconButton(onClick = onCancelReply, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Rounded.Close, contentDescription = strings.cancelReplyDesc, tint = colors.textSecondary, modifier = Modifier.size(16.dp))
+              }
+            }
+          }
+        }
+
+        if (uiState.voiceRecording.isRecording) {
+          Surface(
+            shape = MaterialTheme.shapes.medium,
+            color = colors.statusErrorBg,
+            border = BorderStroke(1.dp, colors.statusError.copy(alpha = 0.5f)),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+              Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = colors.statusError)
+              Text(
+                text = strings.recordingVoiceLabel(formatCallDuration(uiState.voiceRecording.elapsedSeconds)),
+                fontFamily = JetBrainsMonoFamily,
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.statusError,
+                modifier = Modifier.weight(1f),
+              )
+              IconButton(
+                onClick = onCancelVoiceRecording,
+                modifier = Modifier.size(40.dp).testTag("cancel_voice_note_button"),
+              ) {
+                Icon(Icons.Rounded.DeleteOutline, contentDescription = strings.cancelRecordingDesc, tint = colors.statusError)
+              }
+              IconButton(
+                onClick = onStopAndSendVoiceNote,
+                colors = IconButtonDefaults.iconButtonColors(containerColor = colors.accentTeal, contentColor = colors.onAccent),
+                modifier = Modifier.size(44.dp).testTag("send_voice_note_button"),
+              ) {
+                Icon(Icons.Rounded.Stop, contentDescription = strings.stopAndSendVoiceDesc)
+              }
+            }
+          }
+        } else {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            IconButton(
+              onClick = onAttachFileClick,
+              modifier = Modifier.size(46.dp).testTag("attach_file_button"),
+            ) {
+              Icon(Icons.Rounded.AttachFile, contentDescription = strings.attachFileDesc, tint = colors.accentSky)
+            }
+
+            OutlinedTextField(
+              value = uiState.draftMessage,
+              onValueChange = onDraftChange,
+              placeholder = { Text(strings.messagePlaceholder(activeConversation.title), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+              singleLine = false,
+              maxLines = 4,
+              keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
+              colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = colors.accentTeal,
+                unfocusedBorderColor = colors.border,
+                focusedContainerColor = colors.cardElevated,
+                unfocusedContainerColor = colors.cardElevated,
+              ),
+              shape = RoundedCornerShape(22.dp),
+              modifier = Modifier
+                .weight(1f)
+                .focusRequester(inputFocusRequester)
+                .testTag("chat_message_input"),
+            )
+
+            if (uiState.draftMessage.isBlank()) {
+              IconButton(
+                onClick = onStartVoiceRecording,
+                colors = IconButtonDefaults.iconButtonColors(
+                  containerColor = colors.cardElevated,
+                  contentColor = colors.accentTeal,
+                ),
+                modifier = Modifier.size(48.dp).testTag("record_voice_note_button"),
+              ) {
+                androidx.compose.runtime.CompositionLocalProvider(
+                  androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr
+                ) {
+                  Icon(Icons.Rounded.Mic, contentDescription = strings.recordVoiceDesc)
+                }
+              }
+            } else {
+              IconButton(
+                onClick = {
+                  onSendMessage()
+                  inputFocusRequester.requestFocus()
+                  keyboardController?.show()
+                },
+                colors = IconButtonDefaults.iconButtonColors(
+                  containerColor = colors.accentTeal,
+                  contentColor = colors.onAccent,
+                ),
+                modifier = Modifier.size(48.dp).testTag("send_chat_button"),
+              ) {
+                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = strings.sendDesc)
+              }
+            }
+          }
+        }
+      }
+    }
   }
 
   val sheetTarget = actionTargetMessage
@@ -803,6 +1118,18 @@ fun ChatWorkspacePanel(
       ),
     ) {
       BackHandler { closeAndConsumeViewOnce() }
+      DisposableEffect(voAtt.id) {
+        val window = (context as? Activity)?.window
+        val hadSecureFlag = ((window?.attributes?.flags ?: 0) and WindowManager.LayoutParams.FLAG_SECURE) != 0
+        if (!hadSecureFlag) {
+          window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        onDispose {
+          if (!hadSecureFlag) {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+          }
+        }
+      }
       Box(
         modifier = Modifier
           .fillMaxSize()
@@ -881,829 +1208,6 @@ fun ChatWorkspacePanel(
       }
     }
   }
-
-  // Contact Profile ModalBottomSheet (Direct chats)
-  if (showContactProfileSheet && activeConversation.type == ConversationType.DIRECT) {
-    val contactAvatarBase64 = remember(activeConversation.peerId, uiState.contacts) {
-      uiState.contacts.firstOrNull {
-        it.peerId.equals(activeConversation.peerId, ignoreCase = true)
-      }?.avatarBase64
-    }
-    val isPeerBlocked = remember(activeConversation.peerId, uiState.blockedPeers) {
-      activeConversation.peerId.isNotBlank() &&
-        uiState.blockedPeers.any { it.peerId.equals(activeConversation.peerId, ignoreCase = true) }
-    }
-    ContactProfileModalSheet(
-      conversation = activeConversation,
-      avatarBase64 = contactAvatarBase64,
-      isBlocked = isPeerBlocked,
-      messages = messages,
-      playingAttachmentId = uiState.playingAttachmentId,
-      language = uiState.appLanguage,
-      onSendMessageClick = {
-        showContactProfileSheet = false
-        runCatching {
-          inputFocusRequester.requestFocus()
-          keyboardController?.show()
-        }
-      },
-      onStartCallClick = {
-        showContactProfileSheet = false
-        onStartAudioCall()
-      },
-      onBlockPeer = onBlockPeer,
-      onUnblockPeer = onUnblockPeer,
-      onTogglePlayAttachment = onTogglePlayAttachment,
-      onDownloadAttachment = onDownloadAttachment,
-      onDismiss = { showContactProfileSheet = false },
-    )
-  }
-}
-
-@Composable
-private fun ChatHeaderBar(
-  title: String,
-  seed: String,
-  groupAvatarUri: String?,
-  peerAvatarBase64: String?,
-  presence: PresenceStatus,
-  isGroup: Boolean,
-  memberCount: Int,
-  cellKey: String,
-  disappearingDurationMillis: Long,
-  showBackButton: Boolean,
-  showDetailsDrawer: Boolean,
-  typingBannerText: String?,
-  appLanguage: AppLanguage,
-  onBackToSidebar: () -> Unit,
-  onOpenProfileOrDetails: () -> Unit,
-  onStartAudioCall: () -> Unit,
-  onStartVideoCall: () -> Unit,
-  onOpenDisappearingSheet: () -> Unit,
-  onToggleDetailsDrawer: () -> Unit,
-) {
-  val colors = MirsalTheme.colors
-  val strings = LocalStrings.current
-  Surface(
-    color = colors.surface,
-    border = BorderStroke(1.dp, colors.divider),
-    shadowElevation = if (colors.isDark) 0.dp else 2.dp,
-  ) {
-    Row(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(horizontal = 10.dp, vertical = 10.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-      if (showBackButton) {
-        IconButton(
-          onClick = onBackToSidebar,
-          modifier = Modifier.size(48.dp).testTag("chat_back_button"),
-        ) {
-          Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = strings.backToChatsDesc, tint = colors.textPrimary)
-        }
-      }
-
-      Row(
-        modifier = Modifier
-          .weight(1f)
-          .heightIn(min = 48.dp)
-          .clip(RoundedCornerShape(12.dp))
-          .clickable(onClick = onOpenProfileOrDetails)
-          .padding(horizontal = 4.dp, vertical = 2.dp)
-          .testTag("chat_header_profile_button"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        PeerAvatar(
-          title = title,
-          seed = seed,
-          imageUri = groupAvatarUri,
-          avatarBase64 = peerAvatarBase64,
-          presence = if (isGroup) null else presence,
-          isGroup = isGroup,
-          size = 42.dp,
-          showPresenceDot = !isGroup,
-          borderColor = colors.surface,
-        )
-
-        Column(modifier = Modifier.weight(1f)) {
-          Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            color = colors.textPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-          ) {
-            if (typingBannerText != null) {
-              Text(
-                text = typingBannerText,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Bold,
-                color = colors.accentTeal,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.testTag("chat_typing_indicator"),
-              )
-            } else if (isGroup) {
-              Text(
-                text = strings.swarmGroupMeta(memberCount, cellKey),
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.accentLavender,
-              )
-            } else {
-              PresenceDot(presence = presence, size = 8.dp, borderColor = colors.surface)
-              Text(
-                text = presenceLabel(presence, appLanguage),
-                style = MaterialTheme.typography.labelSmall,
-                color = if (presence == PresenceStatus.ONLINE) {
-                  colors.statusConnected
-                } else {
-                  colors.textSecondary
-                },
-              )
-            }
-          }
-        }
-      }
-
-      IconButton(
-        onClick = onStartAudioCall,
-        modifier = Modifier.size(48.dp).testTag("header_audio_call_button"),
-      ) {
-        androidx.compose.runtime.CompositionLocalProvider(
-          androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr
-        ) {
-          Icon(Icons.Rounded.Call, contentDescription = strings.audioCallDesc, tint = colors.accentTeal)
-        }
-      }
-      IconButton(
-        onClick = onStartVideoCall,
-        modifier = Modifier.size(48.dp).testTag("header_video_call_button"),
-      ) {
-        androidx.compose.runtime.CompositionLocalProvider(
-          androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr
-        ) {
-          Icon(Icons.Rounded.Videocam, contentDescription = strings.videoCallDesc, tint = colors.accentSky)
-        }
-      }
-      IconButton(
-        onClick = onOpenDisappearingSheet,
-        modifier = Modifier.size(48.dp).testTag("header_disappearing_timer_button"),
-      ) {
-        Icon(
-          imageVector = Icons.Rounded.Timer,
-          contentDescription = strings.extra.disappearingTimerDesc,
-          tint = if (disappearingDurationMillis > 0L) colors.accentTeal else colors.textSecondary,
-        )
-      }
-      IconButton(
-        onClick = onToggleDetailsDrawer,
-        modifier = Modifier.size(48.dp).testTag("header_details_button"),
-      ) {
-        Icon(
-          imageVector = Icons.Rounded.Info,
-          contentDescription = strings.detailsAndMembersDesc,
-          tint = if (showDetailsDrawer) colors.accentTeal else colors.textSecondary,
-        )
-      }
-    }
-  }
-}
-
-@Composable
-private fun UnsavedPeerPromptBar(
-  visible: Boolean,
-  onSavePeerToContacts: () -> Unit,
-) {
-  val colors = MirsalTheme.colors
-  val strings = LocalStrings.current
-  AnimatedVisibility(visible = visible) {
-    Surface(
-      color = colors.cardElevated,
-      border = BorderStroke(1.dp, colors.accentTeal.copy(alpha = 0.35f)),
-      modifier = Modifier.fillMaxWidth(),
-    ) {
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        Text(
-          text = strings.extra.unsavedPeerHint,
-          style = MaterialTheme.typography.bodySmall,
-          color = colors.textSecondary,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-          modifier = Modifier.weight(1f),
-        )
-        Button(
-          onClick = onSavePeerToContacts,
-          colors = ButtonDefaults.buttonColors(
-            containerColor = colors.accentTeal,
-            contentColor = colors.onAccent,
-          ),
-          shape = RoundedCornerShape(12.dp),
-          contentPadding = PaddingValues(horizontal = 12.dp),
-          modifier = Modifier
-            .height(48.dp)
-            .testTag("chat_add_to_contacts_button"),
-        ) {
-          Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
-          Spacer(modifier = Modifier.width(6.dp))
-          Text(
-            text = strings.extra.addToContactsBtn,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.Bold,
-          )
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun PinnedMessageBanner(
-  pinnedMessage: ChatMessage?,
-  onScrollToPinned: () -> Unit,
-  onUnpinMessage: (String) -> Unit,
-) {
-  val colors = MirsalTheme.colors
-  val strings = LocalStrings.current
-  AnimatedVisibility(visible = pinnedMessage != null) {
-    pinnedMessage?.let { pinned ->
-      Surface(
-        color = colors.cardElevated,
-        border = BorderStroke(1.dp, colors.accentLavender.copy(alpha = 0.45f)),
-        modifier = Modifier
-          .fillMaxWidth()
-          .clickable(onClick = onScrollToPinned)
-          .testTag("pinned_message_banner"),
-      ) {
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-          Icon(
-            imageVector = Icons.Rounded.PushPin,
-            contentDescription = null,
-            tint = colors.accentLavender,
-            modifier = Modifier.size(18.dp),
-          )
-          Column(modifier = Modifier.weight(1f)) {
-            Text(
-              text = strings.extra.pinnedMessageBannerTitle,
-              style = MaterialTheme.typography.labelSmall,
-              color = colors.accentLavender,
-              fontWeight = FontWeight.Bold,
-            )
-            Text(
-              text = pinned.text.ifBlank { pinned.attachment?.fileName.orEmpty() },
-              style = MaterialTheme.typography.bodySmall,
-              color = colors.textPrimary,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
-          }
-          IconButton(
-            onClick = { onUnpinMessage(pinned.id) },
-            modifier = Modifier.size(48.dp).testTag("unpin_banner_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Rounded.Close,
-              contentDescription = strings.extra.unpinMessageDesc,
-              tint = colors.textSecondary,
-              modifier = Modifier.size(18.dp),
-            )
-          }
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun ChatMessagesStream(
-  listState: LazyListState,
-  messages: List<ChatMessage>,
-  unreadAnchorMessageId: String?,
-  pinnedMessageId: String?,
-  playingAttachmentId: String?,
-  appLanguage: AppLanguage,
-  isGroup: Boolean,
-  myPeerId: String,
-  myDisplayName: String,
-  myAlias: String,
-  groupMembers: List<SwarmMember>,
-  onReplyToMessage: (ChatMessage) -> Unit,
-  onOpenMessageActions: (ChatMessage) -> Unit,
-  onToggleReaction: (String, String) -> Unit,
-  onTogglePlayAttachment: (AttachmentInfo) -> Unit,
-  onDownloadAttachment: (AttachmentInfo) -> Unit,
-  onOpenViewOnce: (ChatMessage, AttachmentInfo) -> Unit,
-  modifier: Modifier = Modifier,
-) {
-  val colors = MirsalTheme.colors
-  val strings = LocalStrings.current
-  val mentionRegex = remember(isGroup, groupMembers, myDisplayName, myAlias) {
-    if (!isGroup) {
-      null
-    } else {
-      val mentionNames = (groupMembers.map { it.displayName } + listOf(myDisplayName, myAlias))
-        .map { it.trim() }
-        .filter { it.isNotEmpty() }
-        .distinctBy { it.lowercase() }
-        .sortedByDescending { it.length }
-      buildMentionTokenRegex(mentionNames)
-    }
-  }
-
-  LazyColumn(
-    state = listState,
-    modifier = modifier,
-    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-    verticalArrangement = Arrangement.spacedBy(8.dp),
-  ) {
-    items(
-      items = messages,
-      key = { it.id },
-      contentType = { if (it.isSystem) "system" else "message" },
-    ) { msg ->
-      if (msg.id == unreadAnchorMessageId) {
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 8.dp)
-            .testTag("unread_messages_separator"),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-          HorizontalDivider(
-            modifier = Modifier.weight(1f),
-            color = colors.accentTeal.copy(alpha = 0.45f),
-          )
-          Surface(
-            shape = RoundedCornerShape(50),
-            color = colors.accentTealSurface,
-            border = BorderStroke(1.dp, colors.accentTeal.copy(alpha = 0.45f)),
-          ) {
-            Text(
-              text = strings.extra.unreadMessagesSeparator,
-              style = MaterialTheme.typography.labelSmall,
-              fontWeight = FontWeight.Bold,
-              color = colors.accentTeal,
-              modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-            )
-          }
-          HorizontalDivider(
-            modifier = Modifier.weight(1f),
-            color = colors.accentTeal.copy(alpha = 0.45f),
-          )
-        }
-      }
-
-      if (msg.isSystem) {
-        Box(
-          modifier = Modifier.fillMaxWidth(),
-          contentAlignment = Alignment.Center,
-        ) {
-          Surface(
-            shape = RoundedCornerShape(50),
-            color = colors.card,
-            border = BorderStroke(1.dp, colors.border),
-            shadowElevation = if (colors.isDark) 0.dp else 1.dp,
-          ) {
-            Text(
-              text = msg.text,
-              style = MaterialTheme.typography.labelSmall,
-              color = colors.textSecondary,
-              modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-            )
-          }
-        }
-      } else {
-        SwipeToReplyMessageWrapper(
-          message = msg,
-          onReply = onReplyToMessage,
-        ) {
-          ChatMessageBubble(
-            message = msg,
-            language = appLanguage,
-            isGroup = isGroup,
-            myPeerId = myPeerId,
-            myDisplayName = myDisplayName,
-            myAlias = myAlias,
-            mentionRegex = mentionRegex,
-            isPinned = pinnedMessageId == msg.id,
-            isPlayingAudio = playingAttachmentId != null && playingAttachmentId == msg.attachment?.id,
-            onReply = onReplyToMessage,
-            onLongClick = onOpenMessageActions,
-            onToggleReaction = onToggleReaction,
-            onTogglePlayAttachment = onTogglePlayAttachment,
-            onDownloadAttachment = onDownloadAttachment,
-            onOpenViewOnce = onOpenViewOnce,
-          )
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun ChatComposerBar(
-  conversationTitle: String,
-  isGroup: Boolean,
-  members: List<SwarmMember>,
-  myPeerId: String,
-  draftMessage: String,
-  replyingToMessage: ChatMessage?,
-  voiceRecording: VoiceRecordingState,
-  inputFocusRequester: FocusRequester,
-  keyboardController: SoftwareKeyboardController?,
-  onDraftChange: (String) -> Unit,
-  onSendMessage: () -> Unit,
-  onAttachFileClick: () -> Unit,
-  onStartVoiceRecording: () -> Unit,
-  onStopAndSendVoiceNote: () -> Unit,
-  onCancelVoiceRecording: () -> Unit,
-  onCancelReply: () -> Unit,
-  onMentionMemberSelected: (peerId: String, displayName: String) -> Unit,
-) {
-  val colors = MirsalTheme.colors
-  val strings = LocalStrings.current
-
-  Surface(
-    color = colors.surface,
-    border = BorderStroke(1.dp, colors.divider),
-  ) {
-    Column(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(horizontal = 12.dp, vertical = 8.dp),
-      verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-      replyingToMessage?.let { reply ->
-        Surface(
-          shape = MaterialTheme.shapes.small,
-          color = colors.cardElevated,
-          border = BorderStroke(1.dp, colors.accentTeal.copy(alpha = 0.45f)),
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-          ) {
-            Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = strings.replyToSender(reply.senderName),
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.accentTeal,
-                fontWeight = FontWeight.Bold,
-              )
-              Text(
-                text = reply.text.ifBlank { reply.attachment?.fileName.orEmpty() },
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-            IconButton(onClick = onCancelReply, modifier = Modifier.size(32.dp)) {
-              Icon(Icons.Rounded.Close, contentDescription = strings.cancelReplyDesc, tint = colors.textSecondary, modifier = Modifier.size(16.dp))
-            }
-          }
-        }
-      }
-
-      val mentionMatch = remember(draftMessage, isGroup, voiceRecording.isRecording) {
-        if (!isGroup || voiceRecording.isRecording) {
-          null
-        } else {
-          MENTION_TRIGGER_REGEX.find(draftMessage)
-        }
-      }
-      val mentionSuggestions = remember(mentionMatch, members, myPeerId) {
-        val match = mentionMatch ?: return@remember emptyList()
-        val query = match.groupValues.getOrNull(1).orEmpty().trim()
-        val others = members.filter { !it.peerId.equals(myPeerId, ignoreCase = true) }
-        val pool = if (others.isNotEmpty()) others else members
-        pool.filter { member ->
-          query.isEmpty() || member.displayName.contains(query, ignoreCase = true)
-        }.take(5)
-      }
-
-      AnimatedVisibility(visible = mentionSuggestions.isNotEmpty()) {
-        Surface(
-          shape = RoundedCornerShape(14.dp),
-          color = colors.card,
-          border = BorderStroke(1.dp, colors.accentLavender.copy(alpha = 0.55f)),
-          shadowElevation = if (colors.isDark) 0.dp else 3.dp,
-          modifier = Modifier
-            .fillMaxWidth()
-            .testTag("mention_suggestions_list"),
-        ) {
-          Column(modifier = Modifier.padding(vertical = 6.dp)) {
-            Text(
-              text = strings.extra.mentionMembersHeader,
-              style = MaterialTheme.typography.labelSmall,
-              fontWeight = FontWeight.Bold,
-              color = colors.accentLavender,
-              modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-            )
-            HorizontalDivider(color = colors.divider)
-            mentionSuggestions.forEach { member ->
-              val shortId = remember(member.peerId) {
-                DecentralizedIdentityCrypto.shortPeerId(member.peerId)
-              }
-              Row(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .heightIn(min = 48.dp)
-                  .clickable {
-                    val match = MENTION_TRIGGER_REGEX.find(draftMessage)
-                    val updatedText = if (match != null) {
-                      val atIdx = draftMessage.lastIndexOf('@')
-                      val prefix = if (atIdx >= 0) draftMessage.substring(0, atIdx) else draftMessage
-                      "$prefix@${member.displayName} "
-                    } else {
-                      val sep = if (draftMessage.isBlank() || draftMessage.endsWith(" ")) "" else " "
-                      "$draftMessage$sep@${member.displayName} "
-                    }
-                    onDraftChange(updatedText)
-                    onMentionMemberSelected(member.peerId, member.displayName)
-                  }
-                  .padding(horizontal = 12.dp, vertical = 6.dp)
-                  .testTag("mention_suggestion_${member.peerId}"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-              ) {
-                PeerAvatar(
-                  title = member.displayName,
-                  seed = member.peerId,
-                  presence = member.presence,
-                  size = 34.dp,
-                  borderColor = colors.card,
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                  Text(
-                    text = member.displayName,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                  )
-                  Text(
-                    text = shortId,
-                    fontFamily = JetBrainsMonoFamily,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.textSecondary,
-                    maxLines = 1,
-                  )
-                }
-                Text(
-                  text = "@${member.displayName}",
-                  style = MaterialTheme.typography.labelMedium,
-                  color = colors.accentLavender,
-                  fontWeight = FontWeight.SemiBold,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                )
-              }
-            }
-          }
-        }
-      }
-
-      if (voiceRecording.isRecording) {
-        Surface(
-          shape = MaterialTheme.shapes.medium,
-          color = colors.statusErrorBg,
-          border = BorderStroke(1.dp, colors.statusError.copy(alpha = 0.5f)),
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-          ) {
-            Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = colors.statusError)
-            Text(
-              text = strings.recordingVoiceLabel(formatCallDuration(voiceRecording.elapsedSeconds)),
-              fontFamily = JetBrainsMonoFamily,
-              style = MaterialTheme.typography.labelLarge,
-              color = colors.statusError,
-              modifier = Modifier.weight(1f),
-            )
-            IconButton(
-              onClick = onCancelVoiceRecording,
-              modifier = Modifier.size(40.dp).testTag("cancel_voice_note_button"),
-            ) {
-              Icon(Icons.Rounded.DeleteOutline, contentDescription = strings.cancelRecordingDesc, tint = colors.statusError)
-            }
-            IconButton(
-              onClick = onStopAndSendVoiceNote,
-              colors = IconButtonDefaults.iconButtonColors(containerColor = colors.accentTeal, contentColor = colors.onAccent),
-              modifier = Modifier.size(44.dp).testTag("send_voice_note_button"),
-            ) {
-              Icon(Icons.Rounded.Stop, contentDescription = strings.stopAndSendVoiceDesc)
-            }
-          }
-        }
-      } else {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          verticalAlignment = Alignment.Bottom,
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          IconButton(
-            onClick = onAttachFileClick,
-            modifier = Modifier.size(46.dp).testTag("attach_file_button"),
-          ) {
-            Icon(Icons.Rounded.AttachFile, contentDescription = strings.attachFileDesc, tint = colors.accentSky)
-          }
-
-          OutlinedTextField(
-            value = draftMessage,
-            onValueChange = onDraftChange,
-            placeholder = { Text(strings.messagePlaceholder(conversationTitle), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            singleLine = false,
-            maxLines = 4,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
-            colors = OutlinedTextFieldDefaults.colors(
-              focusedBorderColor = colors.accentTeal,
-              unfocusedBorderColor = colors.border,
-              focusedContainerColor = colors.cardElevated,
-              unfocusedContainerColor = colors.cardElevated,
-            ),
-            shape = RoundedCornerShape(22.dp),
-            modifier = Modifier
-              .weight(1f)
-              .focusRequester(inputFocusRequester)
-              .testTag("chat_message_input"),
-          )
-
-          if (draftMessage.isBlank()) {
-            IconButton(
-              onClick = onStartVoiceRecording,
-              colors = IconButtonDefaults.iconButtonColors(
-                containerColor = colors.cardElevated,
-                contentColor = colors.accentTeal,
-              ),
-              modifier = Modifier.size(48.dp).testTag("record_voice_note_button"),
-            ) {
-              androidx.compose.runtime.CompositionLocalProvider(
-                androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr
-              ) {
-                Icon(Icons.Rounded.Mic, contentDescription = strings.recordVoiceDesc)
-              }
-            }
-          } else {
-            IconButton(
-              onClick = {
-                onSendMessage()
-                inputFocusRequester.requestFocus()
-                keyboardController?.show()
-              },
-              colors = IconButtonDefaults.iconButtonColors(
-                containerColor = colors.accentTeal,
-                contentColor = colors.onAccent,
-              ),
-              modifier = Modifier.size(48.dp).testTag("send_chat_button"),
-            ) {
-              Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = strings.sendDesc)
-            }
-          }
-        }
-      }
-    }
-  }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun SwipeToReplyMessageWrapper(
-  message: ChatMessage,
-  onReply: (ChatMessage) -> Unit,
-  content: @Composable () -> Unit,
-) {
-  val colors = MirsalTheme.colors
-  val strings = LocalStrings.current
-  val haptic = LocalHapticFeedback.current
-  val messageId = message.id
-  val currentMessage by rememberUpdatedState(message)
-  val currentOnReply by rememberUpdatedState(onReply)
-  var replyTriggered by remember(messageId) { mutableStateOf(false) }
-
-  val dismissState = rememberSwipeToDismissBoxState(
-    confirmValueChange = { targetValue ->
-      if (targetValue != SwipeToDismissBoxValue.Settled && !replyTriggered) {
-        replyTriggered = true
-        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-        currentOnReply(currentMessage)
-      }
-      false
-    },
-  )
-
-  LaunchedEffect(dismissState.targetValue) {
-    if (dismissState.targetValue != SwipeToDismissBoxValue.Settled) {
-      if (!replyTriggered) {
-        replyTriggered = true
-        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-        currentOnReply(currentMessage)
-      }
-    } else if (replyTriggered) {
-      delay(220L)
-      replyTriggered = false
-    }
-  }
-
-  LaunchedEffect(replyTriggered, dismissState.targetValue) {
-    if (replyTriggered && dismissState.targetValue == SwipeToDismissBoxValue.Settled) {
-      delay(220L)
-      replyTriggered = false
-    }
-  }
-
-  SwipeToDismissBox(
-    state = dismissState,
-    enableDismissFromStartToEnd = true,
-    enableDismissFromEndToStart = true,
-    modifier = Modifier
-      .fillMaxWidth()
-      .testTag("swipe_reply_box_$messageId"),
-    backgroundContent = {
-      val direction = dismissState.dismissDirection
-      val isSwiping = direction != SwipeToDismissBoxValue.Settled
-      val isThresholdMet = dismissState.targetValue != SwipeToDismissBoxValue.Settled
-      val iconScale by animateFloatAsState(
-        targetValue = if (isThresholdMet) 1.15f else if (isSwiping) 0.92f else 0.6f,
-        animationSpec = spring(dampingRatio = 0.6f, stiffness = 450f),
-        label = "swipe_reply_icon_scale",
-      )
-      val iconAlpha by animateFloatAsState(
-        targetValue = if (isSwiping) 1f else 0f,
-        label = "swipe_reply_icon_alpha",
-      )
-      val alignment = when (direction) {
-        SwipeToDismissBoxValue.StartToEnd -> Alignment.CenterStart
-        SwipeToDismissBoxValue.EndToStart -> Alignment.CenterEnd
-        SwipeToDismissBoxValue.Settled -> Alignment.CenterStart
-      }
-
-      Box(
-        modifier = Modifier
-          .fillMaxSize()
-          .padding(horizontal = 16.dp),
-        contentAlignment = alignment,
-      ) {
-        AnimatedContent(
-          targetState = isSwiping,
-          transitionSpec = {
-            (fadeIn() + scaleIn(initialScale = 0.7f)) togetherWith
-              (fadeOut() + scaleOut(targetScale = 0.7f))
-          },
-          label = "swipe_reply_icon_visibility",
-        ) { visible ->
-          if (visible) {
-            Surface(
-              shape = CircleShape,
-              color = if (isThresholdMet) colors.accentTeal else colors.accentTealSurface,
-              border = BorderStroke(1.dp, colors.accentTeal.copy(alpha = 0.6f)),
-              modifier = Modifier
-                .size(36.dp)
-                .scale(iconScale)
-                .alpha(iconAlpha)
-                .testTag("swipe_reply_icon_$messageId"),
-            ) {
-              Box(contentAlignment = Alignment.Center) {
-                Icon(
-                  imageVector = Icons.AutoMirrored.Rounded.Reply,
-                  contentDescription = strings.extra.swipeToReplyHint,
-                  tint = if (isThresholdMet) colors.onAccent else colors.accentTeal,
-                  modifier = Modifier.size(18.dp),
-                )
-              }
-            }
-          }
-        }
-      }
-    },
-    content = { content() },
-  )
 }
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
@@ -1712,46 +1216,24 @@ private fun ChatMessageBubble(
   message: ChatMessage,
   language: AppLanguage,
   isGroup: Boolean,
-  myPeerId: String = "",
-  myDisplayName: String = "",
-  myAlias: String = "",
-  mentionRegex: Regex? = null,
   isPinned: Boolean = false,
   isPlayingAudio: Boolean,
-  onReply: (ChatMessage) -> Unit,
-  onLongClick: (ChatMessage) -> Unit = {},
-  onToggleReaction: (String, String) -> Unit,
-  onTogglePlayAttachment: (AttachmentInfo) -> Unit,
-  onDownloadAttachment: (AttachmentInfo) -> Unit,
-  onOpenViewOnce: (ChatMessage, AttachmentInfo) -> Unit = { _, _ -> },
+  onReply: () -> Unit,
+  onLongClick: () -> Unit = {},
+  onToggleReaction: (String) -> Unit,
+  onTogglePlayAttachment: () -> Unit,
+  onDownloadAttachment: () -> Unit,
+  onOpenViewOnce: (AttachmentInfo) -> Unit = {},
 ) {
   val colors = MirsalTheme.colors
   val strings = LocalStrings.current
-  val isMentioningMe = remember(
-    isGroup,
-    message.mentionedPeerIds,
-    message.text,
-    myPeerId,
-    myDisplayName,
-    myAlias,
-  ) {
-    if (!isGroup) return@remember false
-    val idMatched = myPeerId.isNotBlank() &&
-      message.mentionedPeerIds.any { it.equals(myPeerId, ignoreCase = true) }
-    val nameMatched = myDisplayName.isNotBlank() && containsMentionToken(message.text, myDisplayName)
-    val aliasMatched = myAlias.isNotBlank() && containsMentionToken(message.text, myAlias)
-    idMatched || nameMatched || aliasMatched
-  }
-  val bubbleBg = when {
-    isMentioningMe -> colors.accentLavenderSurface
-    message.isLocal -> colors.outgoingBubble
-    else -> colors.incomingBubble
-  }
-  val bubbleBorder = when {
-    isMentioningMe -> colors.accentLavender.copy(alpha = 0.85f)
-    isPinned -> colors.accentLavender.copy(alpha = 0.7f)
-    message.isLocal -> colors.outgoingBubbleBorder
-    else -> colors.incomingBubbleBorder
+  val bubbleBg = if (message.isLocal) colors.outgoingBubble else colors.incomingBubble
+  val bubbleBorder = if (isPinned) {
+    colors.accentLavender.copy(alpha = 0.7f)
+  } else if (message.isLocal) {
+    colors.outgoingBubbleBorder
+  } else {
+    colors.incomingBubbleBorder
   }
   val availableQuickReactions = remember(message.reactions) {
     QUICK_REACTIONS.take(3).filterNot { message.reactions.containsKey(it) }
@@ -1767,28 +1249,6 @@ private fun ChatMessageBubble(
       bottomEnd = if (message.isLocal) 4.dp else 16.dp,
     )
   }
-  val styledMessageText = remember(
-    message.text,
-    isGroup,
-    mentionRegex,
-    myDisplayName,
-    myAlias,
-    colors.accentLavender,
-    colors.accentTeal,
-  ) {
-    if (!isGroup || mentionRegex == null) {
-      AnnotatedString(message.text)
-    } else {
-      buildMentionHighlightedAnnotatedString(
-        text = message.text,
-        tokenRegex = mentionRegex,
-        myDisplayName = myDisplayName,
-        myAlias = myAlias,
-        selfMentionColor = colors.accentLavender,
-        otherMentionColor = colors.accentTeal,
-      )
-    }
-  }
 
   Column(
     modifier = Modifier.fillMaxWidth(),
@@ -1797,18 +1257,15 @@ private fun ChatMessageBubble(
     Surface(
       shape = bubbleShape,
       color = bubbleBg,
-      border = BorderStroke(if (isMentioningMe) 1.5.dp else 1.dp, bubbleBorder),
+      border = BorderStroke(1.dp, bubbleBorder),
       shadowElevation = if (colors.isDark) 0.dp else 1.dp,
       modifier = Modifier
         .widthIn(max = 320.dp)
         .clip(bubbleShape)
         .combinedClickable(
           onClick = {},
-          onLongClick = { onLongClick(message) },
-        )
-        .let { base ->
-          if (isMentioningMe) base.testTag("mention_highlight_bubble_${message.id}") else base
-        },
+          onLongClick = onLongClick,
+        ),
     ) {
       Column(
         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -1820,40 +1277,19 @@ private fun ChatMessageBubble(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(6.dp),
-              modifier = Modifier.weight(1f),
-            ) {
-              Text(
-                text = if (message.isLocal) strings.youLabel else message.senderName,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Bold,
-                color = if (message.isLocal) colors.accentTeal else colors.accentSky,
-              )
-              if (isMentioningMe) {
-                Surface(
-                  shape = RoundedCornerShape(50),
-                  color = colors.accentLavender.copy(alpha = 0.22f),
-                  border = BorderStroke(1.dp, colors.accentLavender.copy(alpha = 0.55f)),
-                ) {
-                  Text(
-                    text = "@ ${strings.extra.mentionedYouBadge}",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.accentLavender,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                  )
-                }
-              }
-            }
+            Text(
+              text = if (message.isLocal) strings.youLabel else message.senderName,
+              style = MaterialTheme.typography.labelSmall,
+              fontWeight = FontWeight.Bold,
+              color = if (message.isLocal) colors.accentTeal else colors.accentSky,
+            )
             Icon(
               imageVector = Icons.AutoMirrored.Rounded.Reply,
               contentDescription = strings.replyDesc,
               tint = colors.textSecondary,
               modifier = Modifier
                 .size(16.dp)
-                .clickable { onReply(message) },
+                .clickable(onClick = onReply),
             )
           }
         }
@@ -1888,9 +1324,9 @@ private fun ChatMessageBubble(
             attachment = att,
             isLocalMessage = message.isLocal,
             isPlayingAudio = isPlayingAudio,
-            onTogglePlay = { onTogglePlayAttachment(att) },
-            onDownload = { onDownloadAttachment(att) },
-            onOpenViewOnce = { onOpenViewOnce(message, att) },
+            onTogglePlay = onTogglePlayAttachment,
+            onDownload = onDownloadAttachment,
+            onOpenViewOnce = { onOpenViewOnce(att) },
           )
         }
 
@@ -1899,7 +1335,7 @@ private fun ChatMessageBubble(
           message.attachment?.isViewOnce != true
         ) {
           Text(
-            text = styledMessageText,
+            text = message.text,
             style = MaterialTheme.typography.bodyMedium,
             color = colors.textPrimary,
           )
@@ -1916,7 +1352,7 @@ private fun ChatMessageBubble(
               border = BorderStroke(1.dp, colors.accentLavender.copy(alpha = 0.45f)),
               modifier = Modifier
                 .clip(RoundedCornerShape(50))
-                .clickable { onToggleReaction(message.id, emoji) },
+                .clickable { onToggleReaction(emoji) },
             ) {
               Text(
                 text = "$emoji ${users.size}",
@@ -1932,7 +1368,7 @@ private fun ChatMessageBubble(
               style = MaterialTheme.typography.labelSmall,
               modifier = Modifier
                 .clip(CircleShape)
-                .clickable { onToggleReaction(message.id, emoji) }
+                .clickable { onToggleReaction(emoji) }
                 .padding(horizontal = 3.dp, vertical = 1.dp),
             )
           }
@@ -2005,7 +1441,7 @@ private fun ChatMessageBubble(
                 tint = colors.textSecondary,
                 modifier = Modifier
                   .size(15.dp)
-                  .clickable { onReply(message) },
+                  .clickable(onClick = onReply),
               )
             }
           }
@@ -2416,61 +1852,6 @@ private fun AttachmentBubbleContent(
           }
         }
       }
-    }
-  }
-}
-
-private fun containsMentionToken(text: String, name: String): Boolean {
-  val clean = name.trim()
-  if (clean.isEmpty()) return false
-  val pattern = Regex("(?i)(?:^|\\s)@${Regex.escape(clean)}(?=$|\\s|[.,!?:;،؟])")
-  return pattern.containsMatchIn(text) || text.contains("@$clean", ignoreCase = true)
-}
-
-private fun buildMentionTokenRegex(mentionNames: List<String>): Regex {
-  val knownTokens = mentionNames.map { "@$it" }
-  val regexParts = buildList {
-    knownTokens.forEach { add(Regex.escape(it)) }
-    add("@[^\\s@.,!?:;،؟]+")
-  }
-  return Regex(regexParts.joinToString("|"), RegexOption.IGNORE_CASE)
-}
-
-private fun buildMentionHighlightedAnnotatedString(
-  text: String,
-  tokenRegex: Regex,
-  myDisplayName: String,
-  myAlias: String,
-  selfMentionColor: Color,
-  otherMentionColor: Color,
-): AnnotatedString {
-  if (text.isBlank()) return AnnotatedString(text)
-  val matches = tokenRegex.findAll(text).toList()
-  if (matches.isEmpty()) return AnnotatedString(text)
-
-  return buildAnnotatedString {
-    var cursor = 0
-    for (match in matches) {
-      if (match.range.first > cursor) {
-        append(text.substring(cursor, match.range.first))
-      }
-      val token = match.value
-      val isSelf = (myDisplayName.isNotBlank() && token.equals("@$myDisplayName", ignoreCase = true)) ||
-        (myAlias.isNotBlank() && token.equals("@$myAlias", ignoreCase = true))
-      val accent = if (isSelf) selfMentionColor else otherMentionColor
-      withStyle(
-        SpanStyle(
-          fontWeight = FontWeight.Bold,
-          color = accent,
-          background = accent.copy(alpha = 0.16f),
-        )
-      ) {
-        append(token)
-      }
-      cursor = match.range.last + 1
-    }
-    if (cursor < text.length) {
-      append(text.substring(cursor))
     }
   }
 }

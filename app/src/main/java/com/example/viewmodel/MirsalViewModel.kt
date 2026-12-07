@@ -7,7 +7,6 @@ import com.example.model.AppLanguage
 import com.example.model.AppThemeMode
 import com.example.model.AttachmentInfo
 import com.example.model.ChatMessage
-import com.example.model.ConversationThread
 import com.example.model.DecentralizedPeer
 import com.example.model.IceServerSettings
 import com.example.model.MirsalUiState
@@ -89,15 +88,8 @@ class MirsalViewModel(application: Application) : AndroidViewModel(application) 
   fun createSwarmGroup(
     title: String,
     memberInputs: List<String>,
-    avatarUri: Uri? = null,
     onResult: (String?) -> Unit,
-  ) = engine.createSwarmGroup(title, memberInputs, avatarUri, onResult)
-
-  fun updateSwarmGroupAvatar(conversationId: String, uri: Uri) =
-    engine.updateSwarmGroupAvatar(conversationId, uri)
-
-  fun buildSwarmInviteLink(conversation: ConversationThread): String =
-    engine.buildSwarmInviteLink(conversation)
+  ) = engine.createSwarmGroup(title, memberInputs, onResult)
 
   fun addMemberToActiveSwarm(rawPeerInput: String, onResult: (String?) -> Unit) =
     engine.addMemberToActiveSwarm(rawPeerInput, onResult)
@@ -124,8 +116,6 @@ class MirsalViewModel(application: Application) : AndroidViewModel(application) 
 
   fun blockIncomingCall() = engine.blockIncomingCall()
 
-  fun blockPeer(peerId: String, displayName: String) = engine.blockPeer(peerId, displayName)
-
   fun unblockPeer(peerId: String) = engine.unblockPeer(peerId)
 
   fun addSamplePendingRequestForTesting() = engine.addSamplePendingRequestForTesting()
@@ -133,12 +123,6 @@ class MirsalViewModel(application: Application) : AndroidViewModel(application) 
   fun updateDraftMessage(text: String) = engine.updateDraftMessage(text)
 
   fun setReplyingTo(message: ChatMessage?) = engine.setReplyingTo(message)
-
-  fun onSwarmMentionSelected(
-    conversationId: String,
-    targetPeerId: String,
-    targetDisplayName: String,
-  ) = engine.onSwarmMentionSelected(conversationId, targetPeerId, targetDisplayName)
 
   fun sendChatMessage() = engine.sendChatMessage()
 
@@ -310,6 +294,4 @@ class MirsalViewModel(application: Application) : AndroidViewModel(application) 
   fun dismissStatusBanner() = engine.dismissStatusBanner()
 
   fun cleanupTransientUiOnDestroy() = engine.cleanupTransientUiOnDestroy()
-
-  fun ensurePreferencesHydrated() = engine.ensurePreferencesHydrated()
 }

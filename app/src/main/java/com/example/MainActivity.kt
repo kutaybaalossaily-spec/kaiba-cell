@@ -42,7 +42,6 @@ import androidx.compose.material.icons.rounded.LooksOne
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -97,7 +96,6 @@ import com.example.ui.theme.MirsalTheme
 import com.example.ui.theme.stringsFor
 import com.example.viewmodel.MirsalViewModel
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -116,7 +114,6 @@ class MainActivity : ComponentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    clearSecureWindowFlag()
     applyIncomingCallWindowWakeFlags()
     enableEdgeToEdge()
     val launchViewModel = ViewModelProvider(this)[MirsalViewModel::class.java]
@@ -138,27 +135,6 @@ class MainActivity : ComponentActivity() {
           updateAutoEnterPipParams(active)
         },
       )
-    }
-  }
-
-  override fun onResume() {
-    super.onResume()
-    clearSecureWindowFlag()
-  }
-
-  override fun onPause() {
-    clearSecureWindowFlag()
-    super.onPause()
-  }
-
-  override fun onDestroy() {
-    clearSecureWindowFlag()
-    super.onDestroy()
-  }
-
-  private fun clearSecureWindowFlag() {
-    runCatching {
-      window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
     }
   }
 
@@ -539,24 +515,12 @@ fun MirsalAppRoot(
         uiState.incomingCallPrompt == null &&
         !uiState.callState.isInCall
 
-      LaunchedEffect(uiState.isPreferencesHydrated) {
-        if (!uiState.isPreferencesHydrated) {
-          delay(2_000L)
-          viewModel.ensurePreferencesHydrated()
-        }
-      }
-
       if (!uiState.isPreferencesHydrated) {
         Box(
           modifier = androidx.compose.ui.Modifier
             .fillMaxSize()
             .background(MirsalTheme.colors.canvas),
-          contentAlignment = Alignment.Center,
-        ) {
-          CircularProgressIndicator(
-            color = MirsalTheme.colors.accentTeal,
-          )
-        }
+        )
       } else if (needsAppLockGate) {
         AppLockScreen(
           hasPinConfigured = uiState.hasAppLockPin,
@@ -581,7 +545,6 @@ fun MirsalAppRoot(
             authorizedSubscribers = uiState.authorizedSubscribers,
             appLanguage = uiState.appLanguage,
             themeMode = uiState.themeMode,
-            isUnlocking = uiState.isUnlocking,
             onDisplayNameChange = { viewModel.updateGateInputs(displayName = it) },
             onAliasChange = { viewModel.updateGateInputs(alias = it) },
             onSubscriberCodeChange = { viewModel.updateGateInputs(subscriberCode = it) },
@@ -673,8 +636,6 @@ fun MirsalAppRoot(
                 viewModel.saveConversationPeerAsContact(convId)
               }
             },
-            onBlockPeer = viewModel::blockPeer,
-            onUnblockPeer = viewModel::unblockPeer,
             onTogglePlayAttachment = viewModel::togglePlayAttachment,
             onAddMemberToSwarm = viewModel::addMemberToActiveSwarm,
             onToggleMemberAdmin = viewModel::toggleMemberAdmin,
@@ -726,17 +687,6 @@ fun MirsalAppRoot(
             onMarkViewOnceOpened = { messageId, attachmentId ->
               uiState.activeConversationId?.let { convId ->
                 viewModel.markViewOnceOpened(convId, messageId, attachmentId)
-              }
-            },
-            onUpdateSwarmGroupAvatar = { uri ->
-              uiState.activeConversationId?.let { convId ->
-                viewModel.updateSwarmGroupAvatar(convId, uri)
-              }
-            },
-            onBuildSwarmInviteLink = viewModel::buildSwarmInviteLink,
-            onMentionMemberSelected = { targetPeerId, targetDisplayName ->
-              uiState.activeConversationId?.let { convId ->
-                viewModel.onSwarmMentionSelected(convId, targetPeerId, targetDisplayName)
               }
             },
           )

@@ -231,11 +231,7 @@ fun SubscribersModal(
           .height(260.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        items(
-          items = subscribers,
-          key = { it.code },
-          contentType = { "subscriber" },
-        ) { item ->
+        items(subscribers, key = { it.code }) { item ->
           Surface(
             shape = MaterialTheme.shapes.medium,
             color = if (item.isEnabled) colors.card else colors.card.copy(alpha = 0.5f),

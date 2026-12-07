@@ -3,15 +3,17 @@ package com.example.service
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Build
 import android.widget.Toast
 import androidx.core.content.ContextCompat
 import com.example.crypto.DecentralizedIdentityCrypto
 import com.example.crypto.LocalCryptoIdentity
-import com.example.crypto.SecureStorageCrypto
 import com.example.data.DecentralizedRepository
 import com.example.data.SubscriberRepository
 import com.example.data.WorkspaceRepository
@@ -22,7 +24,6 @@ import com.example.media.VoiceNoteRecorder
 import com.example.model.AppLanguage
 import com.example.model.AppThemeMode
 import com.example.model.AttachmentInfo
-import com.example.model.BlockedPeer
 import com.example.model.CallLifecycleState
 import com.example.model.CallParticipant
 import com.example.model.CallRosterMember
@@ -56,7 +57,6 @@ import com.example.signaling.MeshSignalEvent
 import com.example.signaling.SignalingCodec
 import com.example.signaling.SignalingEvent
 import com.example.signaling.WebSocketSignalingTransport
-import com.example.signaling.safeBoolean
 import com.example.signaling.safeString
 import com.example.webrtc.WebRtcEngine
 import com.example.webrtc.WebRtcEvent
@@ -78,7 +78,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import org.webrtc.PeerConnection
@@ -101,9 +100,8 @@ class KaibaCellEngine private constructor(private val appContext: Context) {
   @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
   private val mediaDispatcher = Dispatchers.Default.limitedParallelism(1)
 
-  private val storageCrypto = SecureStorageCrypto.forContext(appContext)
-  private val subscriberRepo = SubscriberRepository(appContext, storageCrypto)
-  private val decentralizedRepo = DecentralizedRepository(appContext, storageCrypto)
+  private val subscriberRepo = SubscriberRepository(appContext)
+  private val decentralizedRepo = DecentralizedRepository(appContext)
   private val workspaceRepo = WorkspaceRepository(appContext)
   val webRtcEngine = WebRtcEngine(appContext)
   private val wsTransport = WebSocketSignalingTransport()
@@ -132,7 +130,6 @@ class KaibaCellEngine private constructor(private val appContext: Context) {
       val replyToId: String?,
       val replyToSender: String?,
       val replyToPreview: String?,
-      val mentionedPeerIds: List<String> = emptyList(),
     ) : QueuedOutgoingPayload
 
     data class AttachmentMessage(
@@ -162,7 +159,6 @@ class KaibaCellEngine private constructor(private val appContext: Context) {
   private val pendingAutoOfferPeers = CopyOnWriteArrayList<String>()
   private val autoPairingInFlight = ConcurrentHashMap<String, Long>()
   private val processedReactionEvents = ConcurrentHashMap<String, Long>()
-  private val pendingDraftMentions = ConcurrentHashMap<String, String>()
   private val workspacePersistMutex = Mutex()
   private val isFlushingOutgoing = AtomicBoolean(false)
   private val pendingFlushRequested = AtomicBoolean(false)
@@ -181,6 +177,7 @@ class KaibaCellEngine private constructor(private val appContext: Context) {
   private var groupCallNoticeJob: Job? = null
   private var localTypingIdleJob: Job? = null
   private var disappearingCleanupJob: Job? = null
+  private var audioWatchdogJob: Job? = null
   private var lastTypingSentAtMillis: Long = 0L
   private var lastTypingSentConvId: String = ""
   private val remoteTypingExpiryJobs = ConcurrentHashMap<String, Job>()
@@ -224,77 +221,64 @@ class KaibaCellEngine private constructor(private val appContext: Context) {
 
   init {
     pendingLaunchConversationId = null
+    startAudioWatchdog()
     engineScope.launch(Dispatchers.IO) {
-      try {
-        runCatching { subscriberRepo.ensureSeeded() }
-          .onFailure { Log.e("KaibaCellEngine", "subscriberRepo.ensureSeeded failed", it) }
+      subscriberRepo.ensureSeeded()
+      val identity = decentralizedRepo.getOrCreateIdentity()
+      localIdentity = identity
 
-        val identity = runCatching { decentralizedRepo.getOrCreateIdentity() }
-          .getOrElse { err ->
-            Log.e("KaibaCellEngine", "decentralizedRepo.getOrCreateIdentity failed; using session identity", err)
-            DecentralizedIdentityCrypto.generateIdentity()
-          }
-        localIdentity = identity
+      val snapshot = workspaceRepo.loadWorkspace()
+      val savedAutoLogin = subscriberRepo.autoLoginEnabledFlow.first()
+      val savedName = subscriberRepo.lastDisplayNameFlow.first()
+      val savedCode = subscriberRepo.lastSubscriberCodeFlow.first()
+      val savedCell = subscriberRepo.lastCellKeyFlow.first()
+      val savedAlias = decentralizedRepo.aliasFlow.first()
+      val savedAvatarUri = decentralizedRepo.profileImageUriFlow.first()
+      val savedLanguage = decentralizedRepo.appLanguageFlow.first()
+      val savedTheme = decentralizedRepo.themeModeFlow.first()
+      val savedAppLockEnabled = decentralizedRepo.appLockEnabledFlow.first()
+      val savedHasPin = decentralizedRepo.hasAppLockPinFlow.first()
+      val initialNotifSettings = decentralizedRepo.notificationSettingsFlow.first().copy(
+        hasNotificationPermission = notificationAdapter.hasNotificationPermission(),
+        hasOverlayPermission = notificationAdapter.hasOverlayPermission(),
+        hasFullScreenIntentPermission = notificationAdapter.hasFullScreenIntentPermission(),
+      )
+      notificationAdapter.ensureChannelsCreated(savedLanguage)
+      val nowInit = System.currentTimeMillis()
+      val (cleanedConvs, cleanedMsgs, expiredFiles) = stripExpiredMessages(
+        conversations = snapshot.conversations,
+        messagesByConversation = snapshot.messagesByConversation,
+        nowMillis = nowInit,
+      )
 
-        val snapshot = runCatching { workspaceRepo.loadWorkspace() }.getOrDefault(WorkspaceSnapshot())
-        val savedAutoLogin = runCatching { subscriberRepo.autoLoginEnabledFlow.first() }.getOrDefault(false)
-        val savedName = runCatching { subscriberRepo.lastDisplayNameFlow.first() }.getOrDefault("")
-        val savedCode = runCatching { subscriberRepo.lastSubscriberCodeFlow.first() }.getOrDefault("")
-        val savedCell = runCatching { subscriberRepo.lastCellKeyFlow.first() }.getOrDefault("")
-        val savedAlias = runCatching { decentralizedRepo.aliasFlow.first() }.getOrDefault("")
-        val savedAvatarUri = runCatching { decentralizedRepo.profileImageUriFlow.first() }.getOrDefault("")
-        val savedLanguage = runCatching { decentralizedRepo.appLanguageFlow.first() }.getOrDefault(AppLanguage.ARABIC)
-        val savedTheme = runCatching { decentralizedRepo.themeModeFlow.first() }.getOrDefault(AppThemeMode.DARK)
-        val savedAppLockEnabled = runCatching { decentralizedRepo.appLockEnabledFlow.first() }.getOrDefault(false)
-        val savedHasPin = runCatching { decentralizedRepo.hasAppLockPinFlow.first() }.getOrDefault(false)
-        val initialNotifSettings = runCatching {
-          decentralizedRepo.notificationSettingsFlow.first().copy(
-            hasNotificationPermission = notificationAdapter.hasNotificationPermission(),
-            hasOverlayPermission = notificationAdapter.hasOverlayPermission(),
-            hasFullScreenIntentPermission = notificationAdapter.hasFullScreenIntentPermission(),
-          )
-        }.getOrDefault(_uiState.value.notificationSettings)
-        runCatching { notificationAdapter.ensureChannelsCreated(savedLanguage) }
-        val nowInit = System.currentTimeMillis()
-        val (cleanedConvs, cleanedMsgs, expiredFiles) = stripExpiredMessages(
-          conversations = snapshot.conversations,
-          messagesByConversation = snapshot.messagesByConversation,
-          nowMillis = nowInit,
+      _uiState.update { state ->
+        state.copy(
+          displayName = savedName.ifBlank { state.displayName },
+          currentSubscriberCode = savedCode.ifBlank { state.currentSubscriberCode },
+          cellKey = savedCell.ifBlank { state.cellKey },
+          alias = savedAlias.ifBlank { state.alias },
+          profileImageUri = savedAvatarUri,
+          appLanguage = savedLanguage,
+          themeMode = savedTheme,
+          conversations = cleanedConvs,
+          messagesByConversation = cleanedMsgs,
+          pendingRequests = snapshot.pendingRequests,
+          activeConversationId = null,
+          notificationSettings = initialNotifSettings,
+          appLockEnabled = savedAppLockEnabled,
+          hasAppLockPin = savedHasPin,
+          isPreferencesHydrated = true,
         )
+      }
+      if (expiredFiles.isNotEmpty() || cleanedMsgs != snapshot.messagesByConversation) {
+        deleteAttachmentFilesAsync(expiredFiles)
+        persistWorkspaceAsync()
+      }
+      updateShareableCard(identity, _uiState.value.displayName, _uiState.value.alias)
+      hydratePendingOutgoingQueue(cleanedMsgs)
 
-        _uiState.update { state ->
-          state.copy(
-            displayName = savedName.ifBlank { state.displayName },
-            currentSubscriberCode = savedCode.ifBlank { state.currentSubscriberCode },
-            cellKey = savedCell.ifBlank { state.cellKey },
-            alias = savedAlias.ifBlank { state.alias },
-            profileImageUri = savedAvatarUri,
-            appLanguage = savedLanguage,
-            themeMode = savedTheme,
-            conversations = cleanedConvs,
-            messagesByConversation = cleanedMsgs,
-            pendingRequests = snapshot.pendingRequests,
-            activeConversationId = null,
-            notificationSettings = initialNotifSettings,
-            appLockEnabled = savedAppLockEnabled,
-            hasAppLockPin = savedHasPin,
-            isPreferencesHydrated = true,
-          )
-        }
-        if (expiredFiles.isNotEmpty() || cleanedMsgs != snapshot.messagesByConversation) {
-          deleteAttachmentFilesAsync(expiredFiles)
-          persistWorkspaceAsync()
-        }
-        updateShareableCard(identity, _uiState.value.displayName, _uiState.value.alias)
-        hydratePendingOutgoingQueue(cleanedMsgs)
-
-        if (savedAutoLogin && savedName.isNotBlank() && savedCode.isNotBlank()) {
-          unlockRoom()
-        }
-      } finally {
-        _uiState.update { state ->
-          if (state.isPreferencesHydrated) state else state.copy(isPreferencesHydrated = true)
-        }
+      if (savedAutoLogin && savedName.isNotBlank() && savedCode.isNotBlank()) {
+        unlockRoom()
       }
 
       launch {
@@ -438,12 +422,6 @@ class KaibaCellEngine private constructor(private val appContext: Context) {
   }
 
   private fun isEnglish(): Boolean = _uiState.value.appLanguage == AppLanguage.ENGLISH
-
-  fun ensurePreferencesHydrated() {
-    _uiState.update { state ->
-      if (state.isPreferencesHydrated) state else state.copy(isPreferencesHydrated = true)
-    }
-  }
 
   fun ensureStartedInBackground() {
     val state = _uiState.value
@@ -889,9 +867,6 @@ class KaibaCellEngine private constructor(private val appContext: Context) {
               replyToId = event.replyToId,
               replyToSender = event.replyToSender,
               replyToPreview = event.replyToPreview,
-              linkUrl = event.linkUrl,
-              linkTitle = event.linkTitle,
-              mentionedPeerIds = event.mentionedPeerIds,
               expiryTimeMillis = computeExpiryForConversation(targetConvId, System.currentTimeMillis()),
             )
             appendMessageToConversation(targetConvId, msg, previewOverride = event.text)
@@ -1152,23 +1127,6 @@ class KaibaCellEngine private constructor(private val appContext: Context) {
               fileId = event.fileId,
               senderId = event.senderId,
               sendAckToPeers = false,
-            )
-          }
-
-          is WebRtcEvent.MentionReceived -> {
-            applyRemoteMentionSignal(
-              conversationId = event.conversationId,
-              messageId = event.messageId,
-              targetPeerId = event.targetPeerId,
-            )
-          }
-
-          is WebRtcEvent.SwarmJoinReceived -> {
-            applyRemoteSwarmJoin(
-              conversationId = event.conversationId,
-              peerId = event.peerId,
-              displayName = event.displayName,
-              groupTitle = event.groupTitle,
             )
           }
 
@@ -1552,17 +1510,6 @@ class KaibaCellEngine private constructor(private val appContext: Context) {
           conversationId = event.conversationId,
         )
       }
-      is SignalingEvent.SwarmJoinReceived -> {
-        val myId = _uiState.value.myPeerId
-        if (myId.isNotBlank() && event.peerId.equals(myId, ignoreCase = true)) return
-        if (myId.isNotBlank() && event.targetPeerId.isNotBlank() && !event.targetPeerId.equals(myId, ignoreCase = true)) return
-        applyRemoteSwarmJoin(
-          conversationId = event.conversationId,
-          peerId = event.peerId,
-          displayName = event.displayName,
-          groupTitle = event.groupTitle,
-        )
-      }
     }
   }
 
@@ -1785,19 +1732,6 @@ class KaibaCellEngine private constructor(private val appContext: Context) {
           }
 
           is MeshSignalEvent.RelayNotice -> setSignalingFeedback(event.message)
-
-          is MeshSignalEvent.SwarmJoinReceived -> {
-            updatePeerPresence(event.fromPeerId, PresenceStatus.ONLINE)
-            if (event.fromPublicKey.isNotBlank()) {
-              meshTargetPublicKeys[event.fromPeerId] = event.fromPublicKey
-            }
-            applyRemoteSwarmJoin(
-              conversationId = event.conversationId,
-              peerId = event.fromPeerId,
-              displayName = event.fromName,
-              groupTitle = event.groupTitle,
-            )
-          }
         }
       }
     }
@@ -1842,118 +1776,106 @@ class KaibaCellEngine private constructor(private val appContext: Context) {
   }
 
   fun unlockRoom() {
-    Log.d("Login", "Attempting to unlock...")
-    if (_uiState.value.isUnlocking) {
-      Log.d("Login", "Unlock already in progress; ignoring duplicate tap")
-      return
-    }
-
     val name = _uiState.value.displayName.trim()
     val alias = _uiState.value.alias.trim()
     val code = _uiState.value.currentSubscriberCode.trim()
     val cellKey = _uiState.value.cellKey.trim()
     if (name.isEmpty()) {
       _uiState.update {
-        it.copy(
-          isUnlocking = false,
-          gateError = if (isEnglish()) "Please enter a display name" else "يرجى إدخال الاسم المعروض",
-        )
+        it.copy(gateError = if (isEnglish()) "Please enter a display name" else "يرجى إدخال الاسم المعروض")
       }
       return
     }
     if (code.isEmpty()) {
       _uiState.update {
         it.copy(
-          isUnlocking = false,
           gateError = if (isEnglish()) "Please enter an access passcode"
-          else "يرجى إدخال رمز دخول للجلسة (يُقبل أي رمز جديد تلقائياً)",
+          else "يرجى إدخال رمز دخول للجلسة (يُقبل أي رمز جديد تلقائياً)"
         )
       }
       return
     }
 
-    _uiState.update { it.copy(isUnlocking = true, gateError = null) }
-
     engineScope.launch {
-      try {
-        val matched = try {
-          subscriberRepo.registerOrUnlockPasscode(
-            codeInput = code,
-            displayName = name,
-            cellKeyInput = cellKey,
+      val matched = subscriberRepo.registerOrUnlockPasscode(
+        codeInput = code,
+        displayName = name,
+        cellKeyInput = cellKey,
+      )
+      if (matched == null) {
+        _uiState.update {
+          it.copy(
+            gateError = if (isEnglish()) "Could not register passcode." else "تعذر تسجيل رمز الدخول. تأكد من كتابة الرمز."
           )
-        } catch (e: Exception) {
-          Log.e("Login", "Error: ${e.message}", e)
-          val errMsg = if (isEnglish()) {
-            "Encryption error while saving access passcode. Please try again."
-          } else {
-            "توجد مشكلة في التشفير أثناء تسجيل الدخول. يرجى المحاولة مرة أخرى."
-          }
-          _uiState.update { it.copy(isUnlocking = false, gateError = errMsg) }
-          withContext(Dispatchers.Main) {
-            runCatching { Toast.makeText(appContext, errMsg, Toast.LENGTH_LONG).show() }
-          }
-          return@launch
         }
+        return@launch
+      }
+      decentralizedRepo.saveProfileMeta(alias = alias)
+      refreshLanIp()
+      val identity = localIdentity ?: decentralizedRepo.getOrCreateIdentity().also { localIdentity = it }
+      updateShareableCard(identity, name, alias)
 
-        if (matched == null) {
-          _uiState.update {
-            it.copy(
-              isUnlocking = false,
-              gateError = if (isEnglish()) "Could not register passcode." else "تعذر تسجيل رمز الدخول. تأكد من كتابة الرمز.",
+      val enabledRelayUrls = _uiState.value.signaling.relayNodes
+        .filter { it.isEnabled }
+        .map { it.url }
+      meshSignaling.start(identity, name, enabledRelayUrls)
+      lanDiscovery.start(
+        myPeerId = identity.peerId,
+        displayName = name,
+        publicKeyBase64 = identity.publicKeyBase64,
+        wsPort = _uiState.value.signaling.localServerPort,
+      )
+      startLocalLanServerInternal(quiet = true)
+      NativeBackgroundBridge.startKeepAlive(appContext, name)
+
+      var updatedConvs = _uiState.value.conversations
+      var updatedMsgs = _uiState.value.messagesByConversation
+
+      if (updatedConvs.isEmpty()) {
+        val welcomeGroupId = "swarm_general"
+        val welcomeThread = ConversationThread(
+          id = welcomeGroupId,
+          type = ConversationType.SWARM_GROUP,
+          title = if (isEnglish()) "Local Swarm Group" else "مجموعة الشبكة المحلية (Swarm)",
+          members = listOf(
+            SwarmMember(
+              peerId = identity.peerId,
+              displayName = name,
+              isAdmin = true,
+              presence = PresenceStatus.ONLINE,
             )
-          }
-          return@launch
-        }
-
-        runCatching {
-          decentralizedRepo.saveProfileMeta(alias = alias)
-        }.onFailure { err ->
-          Log.e("Login", "Error: ${err.message}", err)
-        }
-
-        refreshLanIp()
-        val identity = try {
-          localIdentity ?: decentralizedRepo.getOrCreateIdentity().also { localIdentity = it }
-        } catch (e: Exception) {
-          Log.e("Login", "Error: ${e.message}", e)
-          val errMsg = if (isEnglish()) {
-            "Encryption error while initializing identity. Using recovery key."
+          ),
+          lastMessagePreview = if (isEnglish()) "Decentralized Swarm initialized" else "تم تهيئة سجل Swarm اللامركزي",
+          lastTimestampMillis = System.currentTimeMillis(),
+        )
+        val eventMsg = ChatMessage(
+          id = UUID.randomUUID().toString(),
+          conversationId = welcomeGroupId,
+          senderId = identity.peerId,
+          senderName = if (isEnglish()) "Swarm Log" else "سجل Swarm",
+          text = if (isEnglish()) {
+            "$name created this decentralized group. Add members by Peer ID or start calling directly."
           } else {
-            "حدثت مشكلة في التشفير، تم استخدام هوية احتياطية للدخول."
-          }
-          withContext(Dispatchers.Main) {
-            runCatching { Toast.makeText(appContext, errMsg, Toast.LENGTH_LONG).show() }
-          }
-          DecentralizedIdentityCrypto.generateIdentity().also { localIdentity = it }
-        }
+            "أنشأ $name هذه المجموعة اللامركزية. يمكنك إضافة أعضاء بالمعرّف أو إنشاء مجموعات جديدة والاتصال مباشرة."
+          },
+          timestampMillis = System.currentTimeMillis(),
+          isLocal = false,
+          isSystem = true,
+        )
+        updatedConvs = listOf(welcomeThread)
+        updatedMsgs = mapOf(welcomeGroupId to listOf(eventMsg))
+      }
 
-        updateShareableCard(identity, name, alias)
-
-        val enabledRelayUrls = _uiState.value.signaling.relayNodes
-          .filter { it.isEnabled }
-          .map { it.url }
-        runCatching { meshSignaling.start(identity, name, enabledRelayUrls) }
-        runCatching {
-          lanDiscovery.start(
-            myPeerId = identity.peerId,
-            displayName = name,
-            publicKeyBase64 = identity.publicKeyBase64,
-            wsPort = _uiState.value.signaling.localServerPort,
-          )
-        }
-        runCatching { startLocalLanServerInternal(quiet = true) }
-        runCatching { NativeBackgroundBridge.startKeepAlive(appContext, name) }
-
-        var updatedConvs = _uiState.value.conversations
-        var updatedMsgs = _uiState.value.messagesByConversation
-
-        if (updatedConvs.isEmpty()) {
-          val welcomeGroupId = "swarm_general"
-          val welcomeThread = ConversationThread(
-            id = welcomeGroupId,
+      if (cellKey.isNotEmpty()) {
+        val slug = cellKey.lowercase().replace(Regex("[^a-z0-9_\\u0600-\\u06FF]"), "_").ifBlank { "cell" }
+        val cellConvId = "cell_$slug"
+        val existingCell = updatedConvs.firstOrNull { it.id == cellConvId }
+        if (existingCell == null) {
+          val cellThread = ConversationThread(
+            id = cellConvId,
             type = ConversationType.SWARM_GROUP,
-            title = if (isEnglish()) "Local Swarm Group" else "مجموعة الشبكة المحلية (Swarm)",
+            title = if (isEnglish()) "Cell: $cellKey" else "خلية: $cellKey",
+            cellKey = cellKey,
             members = listOf(
               SwarmMember(
                 peerId = identity.peerId,
@@ -1962,128 +1884,72 @@ class KaibaCellEngine private constructor(private val appContext: Context) {
                 presence = PresenceStatus.ONLINE,
               )
             ),
-            lastMessagePreview = if (isEnglish()) "Decentralized Swarm initialized" else "تم تهيئة سجل Swarm اللامركزي",
+            lastMessagePreview = if (isEnglish()) "Linked to Cell key: $cellKey" else "تم ربط الجلسة بمفتاح الخلية: $cellKey",
             lastTimestampMillis = System.currentTimeMillis(),
           )
-          val eventMsg = ChatMessage(
+          val cellEvent = ChatMessage(
             id = UUID.randomUUID().toString(),
-            conversationId = welcomeGroupId,
+            conversationId = cellConvId,
             senderId = identity.peerId,
-            senderName = if (isEnglish()) "Swarm Log" else "سجل Swarm",
+            senderName = if (isEnglish()) "Cell Log" else "سجل الخلية",
             text = if (isEnglish()) {
-              "$name created this decentralized group. Add members by Peer ID or start calling directly."
+              "«$name» joined Cell «$cellKey»."
             } else {
-              "أنشأ $name هذه المجموعة اللامركزية. يمكنك إضافة أعضاء بالمعرّف أو إنشاء مجموعات جديدة والاتصال مباشرة."
+              "انضم «$name» برمز (${matched.code}) إلى الخلية المرتبطة بالمفتاح «$cellKey»."
             },
             timestampMillis = System.currentTimeMillis(),
             isLocal = false,
             isSystem = true,
           )
-          updatedConvs = listOf(welcomeThread)
-          updatedMsgs = mapOf(welcomeGroupId to listOf(eventMsg))
-        }
-
-        if (cellKey.isNotEmpty()) {
-          val slug = cellKey.lowercase().replace(Regex("[^a-z0-9_\\u0600-\\u06FF]"), "_").ifBlank { "cell" }
-          val cellConvId = "cell_$slug"
-          val existingCell = updatedConvs.firstOrNull { it.id == cellConvId }
-          if (existingCell == null) {
-            val cellThread = ConversationThread(
-              id = cellConvId,
-              type = ConversationType.SWARM_GROUP,
-              title = if (isEnglish()) "Cell: $cellKey" else "خلية: $cellKey",
-              cellKey = cellKey,
-              members = listOf(
-                SwarmMember(
-                  peerId = identity.peerId,
-                  displayName = name,
-                  isAdmin = true,
-                  presence = PresenceStatus.ONLINE,
-                )
-              ),
-              lastMessagePreview = if (isEnglish()) "Linked to Cell key: $cellKey" else "تم ربط الجلسة بمفتاح الخلية: $cellKey",
-              lastTimestampMillis = System.currentTimeMillis(),
-            )
-            val cellEvent = ChatMessage(
-              id = UUID.randomUUID().toString(),
-              conversationId = cellConvId,
-              senderId = identity.peerId,
-              senderName = if (isEnglish()) "Cell Log" else "سجل الخلية",
-              text = if (isEnglish()) {
-                "«$name» joined Cell «$cellKey»."
-              } else {
-                "انضم «$name» برمز (${matched.code}) إلى الخلية المرتبطة بالمفتاح «$cellKey»."
-              },
-              timestampMillis = System.currentTimeMillis(),
-              isLocal = false,
-              isSystem = true,
-            )
-            updatedConvs = listOf(cellThread) + updatedConvs
-            updatedMsgs = updatedMsgs + (cellConvId to listOf(cellEvent))
-          } else {
-            updatedConvs = updatedConvs.map { conv ->
-              if (conv.id == cellConvId) {
-                val hasMe = conv.members.any { it.peerId == identity.peerId }
-                val nextMembers = if (hasMe) conv.members else {
-                  conv.members + SwarmMember(identity.peerId, name, isAdmin = false, presence = PresenceStatus.ONLINE)
-                }
-                conv.copy(cellKey = cellKey, members = nextMembers)
-              } else conv
-            }
+          updatedConvs = listOf(cellThread) + updatedConvs
+          updatedMsgs = updatedMsgs + (cellConvId to listOf(cellEvent))
+        } else {
+          updatedConvs = updatedConvs.map { conv ->
+            if (conv.id == cellConvId) {
+              val hasMe = conv.members.any { it.peerId == identity.peerId }
+              val nextMembers = if (hasMe) conv.members else {
+                conv.members + SwarmMember(identity.peerId, name, isAdmin = false, presence = PresenceStatus.ONLINE)
+              }
+              conv.copy(cellKey = cellKey, members = nextMembers)
+            } else conv
           }
         }
-
-        val targetActiveConvId = pendingLaunchConversationId?.takeIf { cid ->
-          updatedConvs.any { it.id == cid }
-        }
-        pendingLaunchConversationId = null
-
-        _uiState.update { state ->
-          state.copy(
-            isUnlocked = true,
-            isUnlocking = false,
-            currentSubscriberCode = matched.code,
-            cellKey = cellKey,
-            displayName = name,
-            alias = alias,
-            conversations = updatedConvs,
-            messagesByConversation = updatedMsgs,
-            activeConversationId = targetActiveConvId,
-            gateError = null,
-            connectionStatus = ConnectionStatus.DISCONNECTED,
-          )
-        }
-        if (!targetActiveConvId.isNullOrBlank()) {
-          markConversationIncomingMessagesAsRead(targetActiveConvId)
-        }
-        pendingInviteDeepLinkUri?.let { pendingUri ->
-          pendingInviteDeepLinkUri = null
-          handleInviteDeepLink(pendingUri)
-        }
-        updateListenerDiagnostics()
-        startDisappearingMessagesCleanupJob()
-        hydratePendingOutgoingQueue(updatedMsgs)
-        if (pendingOutgoingQueue.isNotEmpty()) {
-          triggerPendingQueuePairing()
-          flushPendingOutgoingMessages()
-        }
-        persistWorkspaceAsync()
-      } catch (e: Exception) {
-        Log.e("Login", "Error: ${e.message}", e)
-        val errMsg = if (isEnglish()) {
-          "Encryption or login error: ${e.message ?: "Unknown error"}"
-        } else {
-          "توجد مشكلة في التشفير أو تسجيل الدخول: ${e.message ?: "خطأ غير متوقع"}"
-        }
-        _uiState.update { it.copy(isUnlocking = false, gateError = errMsg) }
-        withContext(Dispatchers.Main) {
-          runCatching { Toast.makeText(appContext, errMsg, Toast.LENGTH_LONG).show() }
-        }
-      } finally {
-        _uiState.update { state ->
-          if (state.isUnlocking) state.copy(isUnlocking = false) else state
-        }
       }
+
+      val targetActiveConvId = pendingLaunchConversationId?.takeIf { cid ->
+        updatedConvs.any { it.id == cid }
+      }
+      pendingLaunchConversationId = null
+
+      _uiState.update { state ->
+        state.copy(
+          isUnlocked = true,
+          currentSubscriberCode = matched.code,
+          cellKey = cellKey,
+          displayName = name,
+          alias = alias,
+          conversations = updatedConvs,
+          messagesByConversation = updatedMsgs,
+          activeConversationId = targetActiveConvId,
+          gateError = null,
+          connectionStatus = ConnectionStatus.DISCONNECTED,
+        )
+      }
+      if (!targetActiveConvId.isNullOrBlank()) {
+        markConversationIncomingMessagesAsRead(targetActiveConvId)
+      }
+      pendingInviteDeepLinkUri?.let { pendingUri ->
+        pendingInviteDeepLinkUri = null
+        handleInviteDeepLink(pendingUri)
+      }
+      updateListenerDiagnostics()
+      hydratePendingOutgoingQueue(updatedMsgs)
+      if (pendingOutgoingQueue.isNotEmpty()) {
+        triggerPendingQueuePairing()
+        flushPendingOutgoingMessages()
+      }
+      persistWorkspaceAsync()
+      startAudioWatchdog()
     }
   }
 
@@ -2112,8 +1978,6 @@ class KaibaCellEngine private constructor(private val appContext: Context) {
     statusBannerDismissJob = null
     localTypingIdleJob?.cancel()
     localTypingIdleJob = null
-    disappearingCleanupJob?.cancel()
-    disappearingCleanupJob = null
     lastTypingSentAtMillis = 0L
     lastTypingSentConvId = ""
     remoteTypingExpiryJobs.values.forEach { it.cancel() }
@@ -2124,7 +1988,7 @@ class KaibaCellEngine private constructor(private val appContext: Context) {
     localWsServer.stop()
     lanDiscovery.stop()
     meshSignaling.stopAll()
-    webRtcEngine.resetConnection(restartAudioWatchdog = false)
+    webRtcEngine.resetConnection()
     pendingOutgoingQueue.clear()
     pendingAutoOfferPeers.clear()
     autoPairingInFlight.clear()
@@ -2432,10 +2296,6 @@ class KaibaCellEngine private constructor(private val appContext: Context) {
       pendingInviteDeepLinkUri = cleanUri
       return
     }
-    if (DecentralizedIdentityCrypto.isSwarmJoinUri(cleanUri)) {
-      joinSwarmFromInviteLink(cleanUri)
-      return
-    }
     addPeerOrStartDirectChat(cleanUri) { error ->
       if (error == null) {
         _uiState.update { it.copy(showAddContactModal = false) }
@@ -2445,281 +2305,6 @@ class KaibaCellEngine private constructor(private val appContext: Context) {
       } else {
         setStatusBanner(error)
       }
-    }
-  }
-
-  fun buildSwarmInviteLink(conversation: ConversationThread): String {
-    val state = _uiState.value
-    return DecentralizedIdentityCrypto.buildSwarmInviteLink(
-      groupId = conversation.id,
-      title = conversation.title,
-      cellKey = conversation.cellKey,
-      adminPeerId = state.myPeerId,
-      adminName = state.displayName,
-    )
-  }
-
-  fun joinSwarmFromInviteLink(rawUri: String, onResult: ((String?) -> Unit)? = null) {
-    val decoded = DecentralizedIdentityCrypto.decodeSwarmInviteLink(rawUri)
-    decoded.onFailure { err ->
-      val msg = err.message ?: if (isEnglish()) "Invalid group invite link" else "رابط الدعوة للمجموعة غير صالح"
-      setStatusBanner(msg)
-      onResult?.invoke(msg)
-      return
-    }
-    val invite = decoded.getOrThrow()
-    val stateSnapshot = _uiState.value
-    val myId = stateSnapshot.myPeerId
-    val myName = stateSnapshot.displayName.ifBlank { if (isEnglish()) "Me" else "أنا" }
-
-    val existing = stateSnapshot.conversations.firstOrNull {
-      it.type == ConversationType.SWARM_GROUP && it.id.equals(invite.groupId, ignoreCase = true)
-    }
-
-    if (existing != null) {
-      val alreadyMember = existing.members.any { it.peerId.equals(myId, ignoreCase = true) }
-      val nextMembers = if (alreadyMember || myId.isBlank()) {
-        existing.members
-      } else {
-        existing.members + SwarmMember(
-          peerId = myId,
-          displayName = myName,
-          isAdmin = false,
-          presence = stateSnapshot.presence,
-        )
-      }
-      _uiState.update { state ->
-        state.copy(
-          conversations = state.conversations.map { conv ->
-            if (conv.id == existing.id) conv.copy(members = nextMembers) else conv
-          },
-          activeConversationId = existing.id,
-          showAddContactModal = false,
-          showCreateSwarmModal = false,
-          showDetailsDrawer = false,
-        )
-      }
-      if (!alreadyMember) {
-        appendSystemEvent(
-          existing.id,
-          if (isEnglish()) "$myName joined via invite link" else "انضم $myName إلى المجموعة عبر رابط الدعوة",
-        )
-      }
-      broadcastSwarmJoinSignal(existing.id, existing.title, existing.members.map { it.peerId } + invite.adminPeerId)
-      persistWorkspaceAsync()
-      setStatusBanner(
-        if (isEnglish()) "Joined group \"${existing.title}\" via invite link" else "تم الانضمام إلى مجموعة «${existing.title}» عبر رابط الدعوة"
-      )
-      onResult?.invoke(null)
-      return
-    }
-
-    val members = buildList {
-      if (myId.isNotBlank()) {
-        add(SwarmMember(peerId = myId, displayName = myName, isAdmin = false, presence = stateSnapshot.presence))
-      }
-      if (invite.adminPeerId.isNotBlank() && !invite.adminPeerId.equals(myId, ignoreCase = true)) {
-        val matchedContact = stateSnapshot.contacts.firstOrNull {
-          it.peerId.equals(invite.adminPeerId, ignoreCase = true)
-        }
-        if (invite.adminPublicKey.isNotBlank()) {
-          meshTargetPublicKeys[invite.adminPeerId] = invite.adminPublicKey
-        }
-        add(
-          SwarmMember(
-            peerId = invite.adminPeerId,
-            displayName = invite.adminName.ifBlank { matchedContact?.displayName ?: DecentralizedIdentityCrypto.shortPeerId(invite.adminPeerId) },
-            isAdmin = true,
-            presence = matchedContact?.presence ?: PresenceStatus.ONLINE,
-          )
-        )
-      }
-    }
-    val resolvedTitle = invite.title.ifBlank {
-      if (invite.cellKey.isNotBlank()) invite.cellKey else invite.groupId
-    }
-    val now = System.currentTimeMillis()
-    val joinedThread = ConversationThread(
-      id = invite.groupId,
-      type = ConversationType.SWARM_GROUP,
-      title = resolvedTitle,
-      cellKey = invite.cellKey,
-      members = members,
-      lastMessagePreview = if (isEnglish()) "$myName joined via invite link" else "انضم $myName عبر رابط الدعوة",
-      lastTimestampMillis = now,
-    )
-    val joinEventMsg = ChatMessage(
-      id = UUID.randomUUID().toString(),
-      conversationId = invite.groupId,
-      senderId = myId,
-      senderName = if (isEnglish()) "Swarm Log" else "سجل Swarm",
-      text = if (isEnglish()) "$myName joined «$resolvedTitle» via invite link" else "انضم $myName إلى مجموعة «$resolvedTitle» عبر رابط الدعوة",
-      timestampMillis = now,
-      isLocal = false,
-      isSystem = true,
-    )
-    _uiState.update { state ->
-      state.copy(
-        conversations = listOf(joinedThread) + state.conversations,
-        messagesByConversation = state.messagesByConversation + (invite.groupId to listOf(joinEventMsg)),
-        activeConversationId = invite.groupId,
-        showAddContactModal = false,
-        showCreateSwarmModal = false,
-        showDetailsDrawer = false,
-      )
-    }
-    broadcastSwarmJoinSignal(invite.groupId, resolvedTitle, listOf(invite.adminPeerId))
-    ensureAutoPairingForConversation(invite.groupId)
-    persistWorkspaceAsync()
-    setStatusBanner(
-      if (isEnglish()) "Joined group \"$resolvedTitle\" via invite link" else "تم الانضمام إلى مجموعة «$resolvedTitle» عبر رابط الدعوة"
-    )
-    onResult?.invoke(null)
-  }
-
-  private fun broadcastSwarmJoinSignal(
-    conversationId: String,
-    groupTitle: String,
-    candidatePeerIds: List<String>,
-  ) {
-    val state = _uiState.value
-    val myId = state.myPeerId
-    val myName = state.displayName.ifBlank { if (isEnglish()) "Member" else "عضو" }
-    if (myId.isBlank() || conversationId.isBlank()) return
-
-    val targets = candidatePeerIds
-      .map { it.trim().lowercase() }
-      .filter { it.isNotBlank() && !it.equals(myId, ignoreCase = true) }
-      .distinct()
-
-    if (targets.isEmpty()) {
-      webRtcEngine.sendSwarmJoinSignal(
-        conversationId = conversationId,
-        peerId = myId,
-        displayName = myName,
-        groupTitle = groupTitle,
-      )
-      if (wsTransport.isConnected) {
-        wsTransport.sendSwarmJoin(
-          conversationId = conversationId,
-          peerId = myId,
-          displayName = myName,
-          groupTitle = groupTitle,
-        )
-      }
-      if (localWsServer.hasConnectedClients()) {
-        localWsServer.sendSwarmJoin(
-          conversationId = conversationId,
-          peerId = myId,
-          displayName = myName,
-          groupTitle = groupTitle,
-        )
-      }
-      return
-    }
-
-    targets.forEach { targetId ->
-      webRtcEngine.sendSwarmJoinSignal(
-        conversationId = conversationId,
-        peerId = myId,
-        displayName = myName,
-        groupTitle = groupTitle,
-        targetPeerKey = targetId,
-      )
-      if (wsTransport.isConnected) {
-        wsTransport.sendSwarmJoin(
-          conversationId = conversationId,
-          peerId = myId,
-          displayName = myName,
-          groupTitle = groupTitle,
-          targetPeerId = targetId,
-        )
-      }
-      if (localWsServer.hasConnectedClients()) {
-        localWsServer.sendSwarmJoin(
-          conversationId = conversationId,
-          peerId = myId,
-          displayName = myName,
-          groupTitle = groupTitle,
-          targetPeerId = targetId,
-        )
-      }
-      val pubKey = meshTargetPublicKeys[targetId]
-        ?: state.contacts.firstOrNull { it.peerId.equals(targetId, ignoreCase = true) }?.publicKeyBase64.orEmpty()
-      if (meshSignaling.hasAnyConnectedRelay() && DecentralizedIdentityCrypto.isValid40HexPeerId(targetId)) {
-        meshSignaling.sendSwarmJoin(
-          targetPeerId = targetId,
-          targetPublicKey = pubKey,
-          conversationId = conversationId,
-          groupTitle = groupTitle,
-        )
-      }
-    }
-  }
-
-  private fun applyRemoteSwarmJoin(
-    conversationId: String,
-    peerId: String,
-    displayName: String,
-    groupTitle: String,
-  ) {
-    if (conversationId.isBlank() || peerId.isBlank()) return
-    val existing = _uiState.value.conversations.firstOrNull {
-      it.type == ConversationType.SWARM_GROUP && it.id.equals(conversationId, ignoreCase = true)
-    } ?: return
-    if (existing.members.any { it.peerId.equals(peerId, ignoreCase = true) }) return
-
-    val newMember = SwarmMember(
-      peerId = peerId,
-      displayName = displayName.ifBlank { DecentralizedIdentityCrypto.shortPeerId(peerId) },
-      isAdmin = false,
-      presence = PresenceStatus.ONLINE,
-    )
-    _uiState.update { state ->
-      state.copy(
-        conversations = state.conversations.map { conv ->
-          if (conv.id == existing.id) {
-            conv.copy(
-              title = conv.title.ifBlank { groupTitle },
-              members = conv.members + newMember,
-            )
-          } else conv
-        }
-      )
-    }
-    appendSystemEvent(
-      existing.id,
-      if (isEnglish()) "${newMember.displayName} joined the group via invite link" else "انضم «${newMember.displayName}» إلى المجموعة عبر رابط الدعوة",
-    )
-    persistWorkspaceAsync()
-  }
-
-  private fun applyRemoteMentionSignal(
-    conversationId: String,
-    messageId: String,
-    targetPeerId: String,
-  ) {
-    val myId = _uiState.value.myPeerId
-    if (myId.isBlank() || !targetPeerId.equals(myId, ignoreCase = true)) return
-    if (messageId.isBlank()) return
-    var changed = false
-    _uiState.update { state ->
-      val targetConvId = conversationId.takeIf { cid ->
-        cid.isNotBlank() && state.messagesByConversation[cid]?.any { it.id == messageId } == true
-      } ?: state.messagesByConversation.entries.firstOrNull { (_, msgs) ->
-        msgs.any { it.id == messageId }
-      }?.key ?: return@update state
-      val list = state.messagesByConversation[targetConvId].orEmpty()
-      val updatedList = list.map { msg ->
-        if (msg.id == messageId && msg.mentionedPeerIds.none { it.equals(myId, ignoreCase = true) }) {
-          changed = true
-          msg.copy(mentionedPeerIds = msg.mentionedPeerIds + myId)
-        } else msg
-      }
-      if (!changed) state else state.copy(messagesByConversation = state.messagesByConversation + (targetConvId to updatedList))
-    }
-    if (changed) {
-      persistWorkspaceAsync()
     }
   }
 
@@ -2886,12 +2471,7 @@ class KaibaCellEngine private constructor(private val appContext: Context) {
     }
   }
 
-  fun createSwarmGroup(
-    title: String,
-    memberInputs: List<String>,
-    avatarUri: Uri? = null,
-    onResult: (String?) -> Unit,
-  ) {
+  fun createSwarmGroup(title: String, memberInputs: List<String>, onResult: (String?) -> Unit) {
     val cleanTitle = title.trim()
     if (cleanTitle.isEmpty()) {
       onResult(if (isEnglish()) "Please enter a Swarm group name" else "يرجى إدخال اسم لمجموعة Swarm")
@@ -2936,7 +2516,6 @@ class KaibaCellEngine private constructor(private val appContext: Context) {
       members = members,
       lastMessagePreview = if (isEnglish()) "$myName created the group (${members.size})" else "أنشأ $myName المجموعة (${members.size} أعضاء)",
       lastTimestampMillis = System.currentTimeMillis(),
-      avatarUri = avatarUri?.toString().orEmpty(),
     )
     val eventMsg = ChatMessage(
       id = UUID.randomUUID().toString(),
@@ -2956,47 +2535,8 @@ class KaibaCellEngine private constructor(private val appContext: Context) {
         showCreateSwarmModal = false,
       )
     }
-    if (avatarUri != null) {
-      engineScope.launch(Dispatchers.IO) {
-        val localAvatarPath = workspaceRepo.copyUriToLocalGroupAvatar(avatarUri, convId)
-        if (!localAvatarPath.isNullOrBlank()) {
-          _uiState.update { state ->
-            state.copy(
-              conversations = state.conversations.map { conv ->
-                if (conv.id == convId) conv.copy(avatarUri = localAvatarPath) else conv
-              }
-            )
-          }
-          persistWorkspaceAsync()
-        }
-      }
-    }
     persistWorkspaceAsync()
     onResult(null)
-  }
-
-  fun updateSwarmGroupAvatar(conversationId: String, uri: Uri) {
-    val targetConv = _uiState.value.conversations.firstOrNull {
-      it.id == conversationId && it.type == ConversationType.SWARM_GROUP
-    } ?: return
-    engineScope.launch(Dispatchers.IO) {
-      val storedUri = workspaceRepo.copyUriToLocalGroupAvatar(uri, targetConv.id) ?: uri.toString()
-      _uiState.update { state ->
-        state.copy(
-          conversations = state.conversations.map { conv ->
-            if (conv.id == targetConv.id) conv.copy(avatarUri = storedUri) else conv
-          }
-        )
-      }
-      persistWorkspaceAsync()
-      withContext(Dispatchers.Main) {
-        Toast.makeText(
-          appContext,
-          if (isEnglish()) "Group photo updated" else "تم تحديث صورة المجموعة بنجاح",
-          Toast.LENGTH_SHORT,
-        ).show()
-      }
-    }
   }
 
   fun addMemberToActiveSwarm(rawPeerInput: String, onResult: (String?) -> Unit) {
@@ -3450,24 +2990,6 @@ class KaibaCellEngine private constructor(private val appContext: Context) {
       engineScope.launch {
         decentralizedRepo.blockPeer(prompt.peerId, prompt.callerName)
       }
-    }
-  }
-
-  fun blockPeer(peerId: String, displayName: String) {
-    val normalized = peerId.trim()
-    if (normalized.isEmpty()) return
-    val safeName = displayName.trim().ifBlank { normalized }
-    _uiState.update { state ->
-      if (state.blockedPeers.any { it.peerId.equals(normalized, ignoreCase = true) }) {
-        state
-      } else {
-        state.copy(
-          blockedPeers = listOf(BlockedPeer(peerId = normalized, displayName = safeName)) + state.blockedPeers
-        )
-      }
-    }
-    engineScope.launch {
-      decentralizedRepo.blockPeer(normalized, safeName)
     }
   }
 
@@ -4147,77 +3669,10 @@ class KaibaCellEngine private constructor(private val appContext: Context) {
     _uiState.update { it.copy(replyingToMessage = message) }
   }
 
-  fun onSwarmMentionSelected(
-    conversationId: String,
-    targetPeerId: String,
-    targetDisplayName: String,
-  ) {
-    val cleanTargetId = targetPeerId.trim()
-    val cleanName = targetDisplayName.trim()
-    if (cleanTargetId.isEmpty() || cleanName.isEmpty()) return
-    pendingDraftMentions[cleanName.lowercase()] = cleanTargetId
-    val state = _uiState.value
-    webRtcEngine.sendMentionSignal(
-      conversationId = conversationId,
-      targetPeerId = cleanTargetId,
-      senderId = state.myPeerId,
-      senderName = state.displayName,
-      messageId = "",
-    )
-  }
-
   fun sendChatMessage() {
-    sendChatMessageInternal(conversationIdOverride = null, textOverride = null)
-  }
-
-  fun sendChatMessage(conversationId: String, text: String) {
-    sendChatMessageInternal(conversationIdOverride = conversationId, textOverride = text)
-  }
-
-  fun sendQuickReplyFromNotification(
-    conversationId: String,
-    replyText: String,
-    notificationId: Int = 0,
-    onFinished: (() -> Unit)? = null,
-  ) {
-    val cleanText = replyText.trim()
-    val cleanConvId = conversationId.trim()
-    if (cleanText.isEmpty() || cleanConvId.isEmpty()) {
-      onFinished?.invoke()
-      return
-    }
-    engineScope.launch {
-      try {
-        withTimeoutOrNull(5_000L) {
-          _uiState.first { it.isPreferencesHydrated }
-        }
-        sendChatMessage(conversationId = cleanConvId, text = cleanText)
-        val state = _uiState.value
-        val convTitle = state.conversations.firstOrNull { it.id == cleanConvId }?.title.orEmpty()
-        if (notificationId != 0) {
-          notificationAdapter.markMessageNotificationReplied(
-            notificationId = notificationId,
-            conversationId = cleanConvId,
-            senderOrChatTitle = convTitle,
-            replyText = cleanText,
-            language = state.appLanguage,
-          )
-        }
-      } finally {
-        onFinished?.invoke()
-      }
-    }
-  }
-
-  private fun sendChatMessageInternal(
-    conversationIdOverride: String?,
-    textOverride: String?,
-  ) {
     val state = _uiState.value
-    val isQuickReply = !conversationIdOverride.isNullOrBlank() && textOverride != null
-    val text = (textOverride ?: state.draftMessage).trim()
-    val convId = conversationIdOverride?.takeIf { it.isNotBlank() }
-      ?: state.activeConversationId
+    val text = state.draftMessage.trim()
+    val convId = state.activeConversationId
       ?: state.callState.activeCallConversationId.takeIf { state.callState.isInCall && it.isNotBlank() }
       ?: return
     if (text.isEmpty()) return
@@ -4227,18 +3682,14 @@ class KaibaCellEngine private constructor(private val appContext: Context) {
     val senderName = state.displayName
     val senderId = state.myPeerId
     val subId = state.currentSubscriberCode
-    val reply = if (isQuickReply) null else state.replyingToMessage
+    val reply = state.replyingToMessage
     val conv = state.conversations.firstOrNull { it.id == convId }
     val groupTitle = if (conv?.type == ConversationType.SWARM_GROUP) conv.title else ""
-    val replyPreview = reply?.let { it.text.ifBlank { it.attachment?.fileName.orEmpty() }.take(60) }
+    val replyPreview = reply?.text?.take(60)
 
     val targetPeerKey = if (conv?.type == ConversationType.DIRECT) {
       conv.peerId.takeIf { it.isNotBlank() }
     } else null
-
-    val mentionedIds = if (conv?.type == ConversationType.SWARM_GROUP) {
-      resolveMentionedPeerIds(text = text, members = conv.members, myPeerId = senderId)
-    } else emptyList()
 
     val sentOverDc = webRtcEngine.sendChatMessage(
       id = id,
@@ -4252,17 +3703,7 @@ class KaibaCellEngine private constructor(private val appContext: Context) {
       replyToSender = reply?.senderName,
       replyToPreview = replyPreview,
       targetPeerKey = targetPeerKey,
-      mentionedPeerIds = mentionedIds,
     )
-    mentionedIds.forEach { targetMentionPeerId ->
-      webRtcEngine.sendMentionSignal(
-        conversationId = convId,
-        targetPeerId = targetMentionPeerId,
-        senderId = senderId,
-        senderName = senderName,
-        messageId = id,
-      )
-    }
 
     val sentOverLan = dispatchTextOverSignaling(
       id = id,
@@ -4292,20 +3733,16 @@ class KaibaCellEngine private constructor(private val appContext: Context) {
       replyToId = reply?.id,
       replyToSender = reply?.senderName,
       replyToPreview = replyPreview,
-      mentionedPeerIds = mentionedIds,
       expiryTimeMillis = computeExpiryForConversation(convId, now),
     )
-    if (!isQuickReply) {
-      pendingDraftMentions.clear()
-      localTypingIdleJob?.cancel()
-      localTypingIdleJob = null
-      if (lastTypingSentAtMillis > 0L && lastTypingSentConvId.isNotBlank()) {
-        sendTypingSignalForConversation(lastTypingSentConvId, isTyping = false)
-        lastTypingSentAtMillis = 0L
-        lastTypingSentConvId = ""
-      }
-      _uiState.update { it.copy(draftMessage = "", replyingToMessage = null, unreadAnchorMessageId = null) }
+    localTypingIdleJob?.cancel()
+    localTypingIdleJob = null
+    if (lastTypingSentAtMillis > 0L && lastTypingSentConvId.isNotBlank()) {
+      sendTypingSignalForConversation(lastTypingSentConvId, isTyping = false)
+      lastTypingSentAtMillis = 0L
+      lastTypingSentConvId = ""
     }
+    _uiState.update { it.copy(draftMessage = "", replyingToMessage = null, unreadAnchorMessageId = null) }
     appendMessageToConversation(convId, msg, previewOverride = text)
 
     if (!sentImmediately) {
@@ -4321,34 +3758,12 @@ class KaibaCellEngine private constructor(private val appContext: Context) {
           replyToId = reply?.id,
           replyToSender = reply?.senderName,
           replyToPreview = replyPreview,
-          mentionedPeerIds = mentionedIds,
         )
       )
     }
     if (!sentOverDc) {
       ensureAutoPairingForConversation(convId)
     }
-  }
-
-  private fun resolveMentionedPeerIds(
-    text: String,
-    members: List<SwarmMember>,
-    myPeerId: String,
-  ): List<String> {
-    val lowered = text.lowercase()
-    val ids = linkedSetOf<String>()
-    pendingDraftMentions.forEach { (nameLower, peerId) ->
-      if (lowered.contains("@$nameLower") && !peerId.equals(myPeerId, ignoreCase = true)) {
-        ids.add(peerId)
-      }
-    }
-    members.forEach { member ->
-      val cleanName = member.displayName.trim()
-      if (cleanName.isNotEmpty() && lowered.contains("@${cleanName.lowercase()}")) {
-        ids.add(member.peerId)
-      }
-    }
-    return ids.toList()
   }
 
   private fun dispatchTextOverSignaling(
@@ -5297,11 +4712,7 @@ class KaibaCellEngine private constructor(private val appContext: Context) {
           conv.copy(
             lastMessagePreview = previewText,
             lastTimestampMillis = message.timestampMillis,
-            unreadCount = when {
-              message.isLocal -> 0
-              isVisibleInChat -> conv.unreadCount
-              else -> conv.unreadCount + 1
-            },
+            unreadCount = if (isVisibleInChat || message.isLocal) conv.unreadCount else conv.unreadCount + 1,
           )
         } else conv
       }.sortedByDescending { it.lastTimestampMillis }
@@ -6619,7 +6030,7 @@ class KaibaCellEngine private constructor(private val appContext: Context) {
       webRtcEngine.stopAudio()
       webRtcEngine.setCallMediaAllowed(false)
       webRtcEngine.resetAudioRouting()
-      webRtcEngine.resetConnection(restartAudioWatchdog = false)
+      webRtcEngine.resetConnection()
       webRtcEngine.forceReleaseAudio()
       webRtcEngine.startAudioWatchdog()
     }
@@ -7430,12 +6841,6 @@ class KaibaCellEngine private constructor(private val appContext: Context) {
 
   fun importFullBackupJson(rawJson: String, onComplete: (Boolean, String) -> Unit) {
     engineScope.launch(Dispatchers.IO) {
-      if (rawJson.length > 25 * 1024 * 1024) {
-        val msg = if (isEnglish()) "Backup file exceeds maximum supported size" else "حجم ملف النسخ الاحتياطي يتجاوز الحد المسموح"
-        setStatusBanner(msg)
-        withContext(Dispatchers.Main.immediate) { onComplete(false, msg) }
-        return@launch
-      }
       val parsed = runCatching { JSONObject(rawJson) }.getOrNull()
       if (parsed == null) {
         val msg = if (isEnglish()) "Invalid JSON backup file" else "ملف النسخ الاحتياطي غير صالح"
@@ -7457,15 +6862,14 @@ class KaibaCellEngine private constructor(private val appContext: Context) {
       updateShareableCard(importedIdentity, restoredName, restoredAlias)
 
       parsed.optJSONArray("subscribers")?.let { arr ->
-        val limit = minOf(arr.length(), 1000)
-        for (i in 0 until limit) {
+        for (i in 0 until arr.length()) {
           val o = arr.optJSONObject(i) ?: continue
           val code = o.safeString("code", "")
           if (code.isNotBlank()) {
             subscriberRepo.addSubscriber(
               codeInput = code,
               labelInput = o.safeString("label", ""),
-              isVip = o.safeBoolean("isVip", false),
+              isVip = o.optBoolean("isVip", false),
               cellKeyInput = o.safeString("cellKey", ""),
             )
           }
@@ -8188,7 +7592,6 @@ class KaibaCellEngine private constructor(private val appContext: Context) {
                 replyToSender = item.replyToSender,
                 replyToPreview = item.replyToPreview,
                 targetPeerKey = targetPeerKey,
-                mentionedPeerIds = item.mentionedPeerIds,
               )
               val sentSig = dispatchTextOverSignaling(
                 id = item.messageId,
@@ -8331,24 +7734,43 @@ class KaibaCellEngine private constructor(private val appContext: Context) {
     if (_uiState.value.voiceRecording.isRecording) {
       cancelVoiceRecording()
     }
-    voiceRecTimerJob?.cancel()
-    voiceRecTimerJob = null
-    val state = _uiState.value
-    if (!state.callState.isInCall && state.incomingCallPrompt == null) {
-      callTimeoutJob?.cancel()
-      callTimeoutJob = null
-      ringingTimeoutJob?.cancel()
-      ringingTimeoutJob = null
-      incomingConnectTimeoutJob?.cancel()
-      incomingConnectTimeoutJob = null
-      mediaActivationJob?.cancel()
-      mediaActivationJob = null
-      groupCallNoticeJob?.cancel()
-      groupCallNoticeJob = null
+    if (!_uiState.value.callState.isInCall) {
       webRtcEngine.stopAudioWatchdog()
       webRtcEngine.forceReleaseAudio()
       notificationAdapter.stopIncomingCallAlert()
-      com.example.notifications.IncomingCallFloatingOverlay.dismiss(appContext)
+    }
+  }
+
+  private fun startAudioWatchdog() {
+    if (audioWatchdogJob?.isActive == true) return
+    val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+    audioWatchdogJob = engineScope.launch(Dispatchers.Default) {
+      while (isActive) {
+        delay(3_000L)
+        val currentMode = runCatching { am.mode }.getOrNull()
+        if (currentMode == AudioManager.MODE_IN_COMMUNICATION && !webRtcEngine.isCallActive) {
+          runCatching { am.mode = AudioManager.MODE_NORMAL }
+          runCatching {
+            @Suppress("DEPRECATION")
+            am.abandonAudioFocus(null)
+          }
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching {
+              val speaker = am.availableCommunicationDevices
+                .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+              if (speaker != null) {
+                am.setCommunicationDevice(speaker)
+              }
+            }
+            runCatching { am.clearCommunicationDevice() }
+          } else {
+            runCatching {
+              @Suppress("DEPRECATION")
+              am.isSpeakerphoneOn = false
+            }
+          }
+        }
+      }
     }
   }
 
@@ -8366,10 +7788,12 @@ class KaibaCellEngine private constructor(private val appContext: Context) {
     localTypingIdleJob?.cancel()
     disappearingCleanupJob?.cancel()
     disappearingCleanupJob = null
+    audioWatchdogJob?.cancel()
+    audioWatchdogJob = null
     remoteTypingExpiryJobs.values.forEach { it.cancel() }
     remoteTypingExpiryJobs.clear()
     voiceRecorder.stopAndDiscard()
-    voicePlayer.stop()
+    voicePlayer.release()
     notificationAdapter.stopAllAlerts()
     lanDiscovery.dispose()
     wsTransport.dispose()

@@ -24,7 +24,6 @@ import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
-import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
@@ -47,14 +46,11 @@ class DeviceNotificationAdapter(private val context: Context) {
     const val EXTRA_CALL_ID = "extra_call_id"
     const val EXTRA_CALL_ID_SHORT = "callId"
     const val EXTRA_ACCEPT_CALL_ACTION = "extra_accept_call_action"
-    const val KEY_QUICK_REPLY_TEXT = "key_quick_reply_text"
-    const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
     private const val CALL_NOTIFICATION_ID = 4001
     private const val CALL_ACCEPT_REQUEST_CODE = 4011
     private const val CALL_DECLINE_REQUEST_CODE = 4012
     private const val TEST_NOTIFICATION_ID = 4999
     private const val MESSAGE_NOTIFICATION_BASE_ID = 5000
-    private const val MESSAGE_REPLY_REQUEST_CODE_BASE = 6000
     private val CALL_VIBRATION_PATTERN = longArrayOf(0L, 700L, 900L)
     private val MESSAGE_VIBRATION_PATTERN = longArrayOf(0L, 180L, 90L, 180L)
   }
@@ -319,35 +315,6 @@ class DeviceNotificationAdapter(private val context: Context) {
       isIncomingCall = false,
     )
 
-    val replyLabel = if (isEn) "Reply" else "رد"
-    val remoteInput = RemoteInput.Builder(KEY_QUICK_REPLY_TEXT)
-      .setLabel(replyLabel)
-      .build()
-    val replyIntent = Intent(context, CallNotificationActionReceiver::class.java).apply {
-      action = CallNotificationActionReceiver.ACTION_QUICK_REPLY
-      putExtra(EXTRA_CONVERSATION_ID, conversationId)
-      putExtra(EXTRA_NOTIFICATION_ID, notificationId)
-    }
-    val replyPendingIntentFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
-    } else {
-      PendingIntent.FLAG_UPDATE_CURRENT
-    }
-    val replyPendingIntent = PendingIntent.getBroadcast(
-      context,
-      MESSAGE_REPLY_REQUEST_CODE_BASE + (conversationId.hashCode() and 0x0FFF),
-      replyIntent,
-      replyPendingIntentFlags,
-    )
-    val replyAction = NotificationCompat.Action.Builder(
-      R.drawable.kaiba_cell_icon,
-      replyLabel,
-      replyPendingIntent,
-    )
-      .addRemoteInput(remoteInput)
-      .setAllowGeneratedReplies(true)
-      .build()
-
     val notification = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
       .setSmallIcon(R.drawable.kaiba_cell_icon)
       .setContentTitle(title)
@@ -358,7 +325,6 @@ class DeviceNotificationAdapter(private val context: Context) {
       .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
       .setAutoCancel(true)
       .setContentIntent(tapIntent)
-      .addAction(replyAction)
       .apply {
         if (!settings.vibrationEnabled || ringerMode == AudioManager.RINGER_MODE_SILENT) {
           setVibrate(longArrayOf(0L))
@@ -376,46 +342,6 @@ class DeviceNotificationAdapter(private val context: Context) {
 
     runCatching {
       NotificationManagerCompat.from(context).notify(notificationId, notification)
-    }
-  }
-
-  fun markMessageNotificationReplied(
-    notificationId: Int,
-    conversationId: String,
-    senderOrChatTitle: String,
-    replyText: String,
-    language: AppLanguage = AppLanguage.ARABIC,
-  ) {
-    if (notificationId == 0) return
-    if (!hasNotificationPermission()) {
-      runCatching { NotificationManagerCompat.from(context).cancel(notificationId) }
-      return
-    }
-    ensureChannelsCreated(language)
-    val isEn = language == AppLanguage.ENGLISH
-    val title = senderOrChatTitle.ifBlank { if (isEn) "Kaiba Cell" else "Kaiba Cell" }
-    val statusText = if (isEn) "You: $replyText" else "أنت: $replyText"
-    val tapIntent = createLaunchPendingIntent(
-      conversationId = conversationId,
-      requestCode = notificationId,
-      isIncomingCall = false,
-    )
-    val updated = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
-      .setSmallIcon(R.drawable.kaiba_cell_icon)
-      .setContentTitle(title)
-      .setContentText(statusText)
-      .setRemoteInputHistory(arrayOf(replyText))
-      .setPriority(NotificationCompat.PRIORITY_LOW)
-      .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-      .setSilent(true)
-      .setOnlyAlertOnce(true)
-      .setAutoCancel(true)
-      .setTimeoutAfter(2_500L)
-      .setContentIntent(tapIntent)
-      .build()
-
-    runCatching {
-      NotificationManagerCompat.from(context).notify(notificationId, updated)
     }
   }
 

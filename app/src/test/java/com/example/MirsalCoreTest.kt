@@ -27,20 +27,6 @@ import org.webrtc.SessionDescription
 @Config(sdk = [36])
 class MirsalCoreTest {
 
-  private fun createTestStorageCrypto(): com.example.crypto.SecureStorageCrypto {
-    val key = javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
-    return com.example.crypto.SecureStorageCrypto(key)
-  }
-
-  private fun createFailingStorageCrypto(): com.example.crypto.SecureStorageCrypto {
-    val brokenKey = object : javax.crypto.SecretKey {
-      override fun getAlgorithm(): String = "AES"
-      override fun getFormat(): String = "RAW"
-      override fun getEncoded(): ByteArray = throw IllegalStateException("Keystore locked")
-    }
-    return com.example.crypto.SecureStorageCrypto(brokenKey)
-  }
-
   @Test
   fun `signaling codec round trips compact and json bundles`() {
     val offer = SessionDescription(SessionDescription.Type.OFFER, "v=0\r\no=- 123 2 IN IP4 127.0.0.1\r\n")
@@ -80,7 +66,7 @@ class MirsalCoreTest {
   @Test
   fun `subscriber repository seeds defaults and manages codes`() = runTest {
     val context = ApplicationProvider.getApplicationContext<Context>()
-    val repo = SubscriberRepository(context, createTestStorageCrypto())
+    val repo = SubscriberRepository(context)
     repo.ensureSeeded()
 
     val seeded = repo.subscribersFlow.first()
@@ -159,7 +145,7 @@ class MirsalCoreTest {
   @Test
   fun `decentralized repository and workspace repository persist state`() = runTest {
     val context = ApplicationProvider.getApplicationContext<Context>()
-    val repo = com.example.data.DecentralizedRepository(context, createTestStorageCrypto())
+    val repo = com.example.data.DecentralizedRepository(context)
     val id1 = repo.getOrCreateIdentity()
     val id2 = repo.getOrCreateIdentity()
     assertEquals(id1.peerId, id2.peerId)
@@ -220,7 +206,7 @@ class MirsalCoreTest {
   @Test
   fun `auto login flag and notification settings persist cleanly`() = runTest {
     val context = ApplicationProvider.getApplicationContext<Context>()
-    val subRepo = SubscriberRepository(context, createTestStorageCrypto())
+    val subRepo = SubscriberRepository(context)
     subRepo.ensureSeeded()
 
     // Registering/unlocking enables persistent auto-login
@@ -236,7 +222,7 @@ class MirsalCoreTest {
     assertEquals("أحمد", subRepo.lastDisplayNameFlow.first())
 
     // Notification preferences default to enabled and persist toggles
-    val decRepo = com.example.data.DecentralizedRepository(context, createTestStorageCrypto())
+    val decRepo = com.example.data.DecentralizedRepository(context)
     val initialNotif = decRepo.notificationSettingsFlow.first()
     assertTrue(initialNotif.messageAlertsEnabled)
     assertTrue(initialNotif.callAlertsEnabled)
@@ -464,7 +450,7 @@ class MirsalCoreTest {
   @Test
   fun `app language theme mode persistence and localization helpers work`() = runTest {
     val context = ApplicationProvider.getApplicationContext<Context>()
-    val repo = com.example.data.DecentralizedRepository(context, createTestStorageCrypto())
+    val repo = com.example.data.DecentralizedRepository(context)
 
     assertEquals(com.example.model.AppLanguage.ARABIC, repo.appLanguageFlow.first())
     assertEquals(com.example.model.AppThemeMode.DARK, repo.themeModeFlow.first())
@@ -700,7 +686,7 @@ class MirsalCoreTest {
   @Test
   fun `decentralized repository persists and preserves peer avatarBase64`() = runTest {
     val context = ApplicationProvider.getApplicationContext<Context>()
-    val repo = com.example.data.DecentralizedRepository(context, createTestStorageCrypto())
+    val repo = com.example.data.DecentralizedRepository(context)
     val peerId = "0123456789abcdef0123456789abcdef01234567"
 
     repo.upsertContact(
@@ -723,80 +709,5 @@ class MirsalCoreTest {
     )
     val preserved = repo.contactsFlow.first().first { it.peerId == peerId }
     assertEquals("avatar_b64_v1", preserved.avatarBase64)
-  }
-
-  @Test
-  fun `repositories fail closed instead of storing plaintext secrets when encryption fails`() = runTest {
-    val context = ApplicationProvider.getApplicationContext<Context>()
-    val brokenDecRepo = com.example.data.DecentralizedRepository(context, createFailingStorageCrypto())
-    val brokenSubRepo = SubscriberRepository(context, createFailingStorageCrypto())
-
-    var decFailed = false
-    try {
-      brokenDecRepo.saveAppLockSettings(enabled = true, newPin = "2468")
-    } catch (_: IllegalStateException) {
-      decFailed = true
-    }
-    assertTrue(decFailed)
-
-    var subFailed = false
-    try {
-      brokenSubRepo.resetDefaults()
-    } catch (_: IllegalStateException) {
-      subFailed = true
-    }
-    assertTrue(subFailed)
-  }
-
-  @Test
-  fun `kaiba engine startup always completes preference hydration and activity clears FLAG_SECURE`() = runTest {
-    val context = ApplicationProvider.getApplicationContext<Context>()
-    com.example.crypto.SecureStorageCrypto.initAppContext(context)
-    val engine = com.example.service.KaibaCellEngine.getInstance(context)
-
-    val hydratedState = kotlinx.coroutines.withTimeout(5_000L) {
-      engine.uiState.first { it.isPreferencesHydrated }
-    }
-    assertTrue(hydratedState.isPreferencesHydrated)
-
-    val controller = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).create().start().resume()
-    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-    val activity = controller.get()
-    val initialFlags = activity.window?.attributes?.flags ?: 0
-    assertEquals(0, initialFlags and android.view.WindowManager.LayoutParams.FLAG_SECURE)
-
-    // Even if FLAG_SECURE is set externally before a lifecycle transition, onResume/onPause clear it
-    activity.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-    controller.pause().resume()
-    val clearedFlags = activity.window?.attributes?.flags ?: 0
-    assertEquals(0, clearedFlags and android.view.WindowManager.LayoutParams.FLAG_SECURE)
-
-    controller.pause().stop().destroy()
-    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-  }
-
-  @Test
-  fun `unlockRoom unlocks workspace cleanly and resets isUnlocking`() = runTest {
-    val context = ApplicationProvider.getApplicationContext<Context>()
-    com.example.crypto.SecureStorageCrypto.initAppContext(context)
-    val engine = com.example.service.KaibaCellEngine.getInstance(context)
-    kotlinx.coroutines.withTimeout(5_000L) {
-      engine.uiState.first { it.isPreferencesHydrated }
-    }
-    engine.lockRoom()
-    engine.updateGateInputs(displayName = "طارق", subscriberCode = "SUB-101")
-    engine.unlockRoom()
-
-    val deadline = System.currentTimeMillis() + 5_000L
-    while (System.currentTimeMillis() < deadline && !engine.uiState.value.isUnlocked) {
-      org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-      kotlinx.coroutines.delay(50L)
-    }
-    val unlockedState = engine.uiState.value
-    assertTrue("Expected unlockRoom() to unlock workspace", unlockedState.isUnlocked)
-    assertFalse(unlockedState.isUnlocking)
-    assertNull(unlockedState.gateError)
-    assertTrue(unlockedState.myPeerId.isNotBlank())
-    engine.lockRoom()
   }
 }

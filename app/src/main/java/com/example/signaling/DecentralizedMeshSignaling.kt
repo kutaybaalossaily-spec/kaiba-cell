@@ -140,14 +140,6 @@ sealed interface MeshSignalEvent {
     val eventId: String = "",
   ) : MeshSignalEvent
 
-  data class SwarmJoinReceived(
-    val fromPeerId: String,
-    val fromName: String,
-    val fromPublicKey: String,
-    val conversationId: String,
-    val groupTitle: String = "",
-  ) : MeshSignalEvent
-
   data class RelayStateChanged(
     val connectedCount: Int,
     val totalCount: Int,
@@ -438,23 +430,6 @@ class DecentralizedMeshSignaling {
         put("reactorId", reactorId)
         if (action.isNotBlank()) put("reactionAction", action)
         if (eventId.isNotBlank()) put("eventId", eventId)
-      },
-    )
-  }
-
-  fun sendSwarmJoin(
-    targetPeerId: String,
-    targetPublicKey: String,
-    conversationId: String,
-    groupTitle: String = "",
-  ): Boolean {
-    return publishEnvelope(
-      targetPeerId = targetPeerId,
-      targetPublicKey = targetPublicKey,
-      kind = "swarm_join",
-      body = JSONObject().apply {
-        put("conversationId", conversationId)
-        if (groupTitle.isNotBlank()) put("groupTitle", groupTitle)
       },
     )
   }
@@ -763,20 +738,6 @@ class DecentralizedMeshSignaling {
                 reactorId = body.safeString("reactorId", "").ifBlank { fromPeerId },
                 action = body.safeString("reactionAction", ""),
                 eventId = body.safeString("eventId", ""),
-              )
-            )
-          }
-        }
-        "swarm_join" -> {
-          val joinConvId = body.safeString("conversationId", "").trim()
-          if (joinConvId.isNotEmpty()) {
-            _events.emit(
-              MeshSignalEvent.SwarmJoinReceived(
-                fromPeerId = fromPeerId,
-                fromName = fromName,
-                fromPublicKey = fromPubKey,
-                conversationId = joinConvId,
-                groupTitle = body.safeString("groupTitle", ""),
               )
             )
           }

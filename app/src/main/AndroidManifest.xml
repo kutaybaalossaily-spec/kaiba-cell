@@ -56,20 +56,12 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="kaibacell" android:host="add" />
             </intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="kaibacell" android:host="join" />
-            </intent-filter>
             <intent-filter android:autoVerify="false">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="kaibacell.app" android:pathPrefix="/add" />
                 <data android:scheme="http" android:host="kaibacell.app" android:pathPrefix="/add" />
-                <data android:scheme="https" android:host="kaibacell.app" android:pathPrefix="/join" />
-                <data android:scheme="http" android:host="kaibacell.app" android:pathPrefix="/join" />
             </intent-filter>
         </activity>
 

@@ -120,7 +120,7 @@ fun PeerAvatar(
       modifier = Modifier.fillMaxSize(),
     ) {
       Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-        if (isGroup && imageUri.isNullOrBlank()) {
+        if (isGroup) {
           Icon(
             imageVector = Icons.Rounded.Groups,
             contentDescription = title,
@@ -128,29 +128,20 @@ fun PeerAvatar(
             modifier = Modifier.size(size * 0.5f),
           )
         } else {
-          // Immediate fallback while Coil caches the monogram PNG or group photo
-          if (isGroup) {
-            Icon(
-              imageVector = Icons.Rounded.Groups,
-              contentDescription = title,
-              tint = colors.accentLavender,
-              modifier = Modifier.size(size * 0.5f),
+          // Immediate fallback while Coil caches the monogram PNG
+          Box(
+            modifier = Modifier
+              .fillMaxSize()
+              .clip(CircleShape)
+              .background(primaryBg.copy(alpha = 0.2f)),
+            contentAlignment = Alignment.Center,
+          ) {
+            Text(
+              text = initial,
+              style = MaterialTheme.typography.titleMedium,
+              fontWeight = FontWeight.Bold,
+              color = colors.textPrimary,
             )
-          } else {
-            Box(
-              modifier = Modifier
-                .fillMaxSize()
-                .clip(CircleShape)
-                .background(primaryBg.copy(alpha = 0.2f)),
-              contentAlignment = Alignment.Center,
-            ) {
-              Text(
-                text = initial,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = colors.textPrimary,
-              )
-            }
           }
           if (!imageUri.isNullOrBlank()) {
             val customRequest = remember(context, imageUri) {

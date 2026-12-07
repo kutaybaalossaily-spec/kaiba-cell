@@ -1,7 +1,6 @@
 package com.example.data
 
 import android.content.Context
-import android.util.Log
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -25,14 +24,11 @@ import com.example.signaling.safeInt
 import com.example.signaling.safeLong
 import com.example.signaling.safeString
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -44,11 +40,6 @@ class DecentralizedRepository(
   private val context: Context,
   private val crypto: SecureStorageCrypto = SecureStorageCrypto.default(),
 ) {
-  init {
-    if (crypto.isDefaultKeystoreBackend()) {
-      SecureStorageCrypto.initAppContext(context)
-    }
-  }
 
   private object Keys {
     val PEER_ID = stringPreferencesKey("peer_id")
@@ -111,12 +102,12 @@ class DecentralizedRepository(
 
   val contactsFlow: Flow<List<DecentralizedPeer>> =
     context.decentralizedDataStore.data.map { prefs ->
-      decodeContacts(decryptOnIo(prefs[Keys.CONTACTS_JSON].orEmpty()))
+      decodeContacts(crypto.decrypt(prefs[Keys.CONTACTS_JSON].orEmpty()))
     }.flowOn(Dispatchers.IO)
 
   val blockedPeersFlow: Flow<List<BlockedPeer>> =
     context.decentralizedDataStore.data.map { prefs ->
-      decodeBlocked(decryptOnIo(prefs[Keys.BLOCKED_JSON].orEmpty()))
+      decodeBlocked(crypto.decrypt(prefs[Keys.BLOCKED_JSON].orEmpty()))
     }.flowOn(Dispatchers.IO)
 
   val relaysFlow: Flow<List<DecentralizedRelayNode>> =
@@ -132,7 +123,7 @@ class DecentralizedRepository(
         customStunUrl = prefs[Keys.CUSTOM_STUN_URL].orEmpty(),
         customTurnUrl = prefs[Keys.CUSTOM_TURN_URL].orEmpty(),
         customTurnUsername = prefs[Keys.CUSTOM_TURN_USER].orEmpty(),
-        customTurnCredential = decryptOnIo(prefs[Keys.CUSTOM_TURN_PASS].orEmpty()),
+        customTurnCredential = crypto.decrypt(prefs[Keys.CUSTOM_TURN_PASS].orEmpty()),
       )
     }.flowOn(Dispatchers.IO)
 
@@ -166,73 +157,43 @@ class DecentralizedRepository(
 
   val hasAppLockPinFlow: Flow<Boolean> =
     context.decentralizedDataStore.data.map { prefs ->
-      decryptOnIo(prefs[Keys.APP_LOCK_PIN_HASH].orEmpty()).isNotBlank()
+      crypto.decrypt(prefs[Keys.APP_LOCK_PIN_HASH].orEmpty()).isNotBlank()
     }.flowOn(Dispatchers.IO)
 
   suspend fun getOrCreateIdentity(): LocalCryptoIdentity = withContext(Dispatchers.IO) {
-    try {
-      withTimeout(KEYSTORE_OPERATION_TIMEOUT_MS) {
-        val prefs = context.decentralizedDataStore.data.first()
-        val peerId = prefs[Keys.PEER_ID]
-        val pub = prefs[Keys.PUBLIC_KEY]
-        val rawPriv = prefs[Keys.PRIVATE_KEY]
-        val priv = rawPriv?.let { crypto.decrypt(it) }
-        if (!peerId.isNullOrBlank() && !pub.isNullOrBlank() && !priv.isNullOrBlank() &&
-          DecentralizedIdentityCrypto.isValid40HexPeerId(peerId)
-        ) {
-          if (!crypto.isEncrypted(rawPriv)) {
-            val encPriv = requireEncryptedOnIo(priv)
-            context.decentralizedDataStore.edit { mutable ->
-              mutable[Keys.PRIVATE_KEY] = encPriv
-            }
-          }
-          return@withTimeout LocalCryptoIdentity(peerId, pub, priv)
-        }
-        val generated = DecentralizedIdentityCrypto.generateIdentity()
-        val encPriv = requireEncryptedOnIo(generated.privateKeyBase64)
-        context.decentralizedDataStore.edit { mutable ->
-          mutable[Keys.PEER_ID] = generated.peerId
-          mutable[Keys.PUBLIC_KEY] = generated.publicKeyBase64
-          mutable[Keys.PRIVATE_KEY] = encPriv
-        }
-        generated
-      }
-    } catch (e: TimeoutCancellationException) {
-      Log.w(TAG, "Keystore timed out while loading/creating identity; using fallback identity", e)
-      createAndPersistFallbackIdentity()
-    } catch (e: Exception) {
-      if (!crypto.isDefaultKeystoreBackend()) throw e
-      Log.w(TAG, "Keystore failed while loading/creating identity; using fallback identity", e)
-      createAndPersistFallbackIdentity()
-    }
-  }
-
-  private suspend fun createAndPersistFallbackIdentity(): LocalCryptoIdentity {
-    val fallback = DecentralizedIdentityCrypto.generateIdentity()
-    if (crypto.switchToPrivateFallbackKey()) {
-      runCatching {
-        withTimeout(KEYSTORE_OPERATION_TIMEOUT_MS) {
-          val encPriv = requireEncryptedOnIo(fallback.privateKeyBase64)
+    val prefs = context.decentralizedDataStore.data.first()
+    val peerId = prefs[Keys.PEER_ID]
+    val pub = prefs[Keys.PUBLIC_KEY]
+    val rawPriv = prefs[Keys.PRIVATE_KEY]
+    val priv = rawPriv?.let(crypto::decrypt)
+    if (!peerId.isNullOrBlank() && !pub.isNullOrBlank() && !priv.isNullOrBlank() &&
+      DecentralizedIdentityCrypto.isValid40HexPeerId(peerId)
+    ) {
+      if (!crypto.isEncrypted(rawPriv)) {
+        val encPriv = crypto.encrypt(priv)
+        if (encPriv.isNotBlank()) {
           context.decentralizedDataStore.edit { mutable ->
-            mutable[Keys.PEER_ID] = fallback.peerId
-            mutable[Keys.PUBLIC_KEY] = fallback.publicKeyBase64
             mutable[Keys.PRIVATE_KEY] = encPriv
           }
         }
-      }.onFailure { err ->
-        Log.w(TAG, "Fallback identity persistence skipped: ${err.message}")
       }
+      return@withContext LocalCryptoIdentity(peerId, pub, priv)
     }
-    return fallback
+    val generated = DecentralizedIdentityCrypto.generateIdentity()
+    context.decentralizedDataStore.edit { mutable ->
+      mutable[Keys.PEER_ID] = generated.peerId
+      mutable[Keys.PUBLIC_KEY] = generated.publicKeyBase64
+      mutable[Keys.PRIVATE_KEY] = crypto.encrypt(generated.privateKeyBase64)
+    }
+    generated
   }
 
   suspend fun regenerateIdentity(): LocalCryptoIdentity = withContext(Dispatchers.IO) {
     val generated = DecentralizedIdentityCrypto.generateIdentity()
-    val encPriv = requireEncrypted(generated.privateKeyBase64)
     context.decentralizedDataStore.edit { mutable ->
       mutable[Keys.PEER_ID] = generated.peerId
       mutable[Keys.PUBLIC_KEY] = generated.publicKeyBase64
-      mutable[Keys.PRIVATE_KEY] = encPriv
+      mutable[Keys.PRIVATE_KEY] = crypto.encrypt(generated.privateKeyBase64)
     }
     generated
   }
@@ -277,7 +238,7 @@ class DecentralizedRepository(
         peer.copy(peerId = normalizedId)
       }
       if (idx >= 0) existing[idx] = merged else existing.add(0, merged)
-      prefs[Keys.CONTACTS_JSON] = requireEncrypted(encodeContacts(existing))
+      prefs[Keys.CONTACTS_JSON] = encryptNonEmpty(encodeContacts(existing))
     }
   }
 
@@ -285,7 +246,7 @@ class DecentralizedRepository(
     val normalizedId = peerId.trim().lowercase()
     context.decentralizedDataStore.edit { prefs ->
       val existing = decodeContacts(crypto.decrypt(prefs[Keys.CONTACTS_JSON].orEmpty()))
-      prefs[Keys.CONTACTS_JSON] = requireEncrypted(
+      prefs[Keys.CONTACTS_JSON] = encryptNonEmpty(
         encodeContacts(existing.filterNot { it.peerId.equals(normalizedId, ignoreCase = true) })
       )
     }
@@ -298,10 +259,10 @@ class DecentralizedRepository(
       val currentBlocked = decodeBlocked(crypto.decrypt(prefs[Keys.BLOCKED_JSON].orEmpty())).toMutableList()
       if (currentBlocked.none { it.peerId == normalized }) {
         currentBlocked.add(BlockedPeer(normalized, displayName))
-        prefs[Keys.BLOCKED_JSON] = requireEncrypted(encodeBlocked(currentBlocked))
+        prefs[Keys.BLOCKED_JSON] = encryptNonEmpty(encodeBlocked(currentBlocked))
       }
       val existingContacts = decodeContacts(crypto.decrypt(prefs[Keys.CONTACTS_JSON].orEmpty()))
-      prefs[Keys.CONTACTS_JSON] = requireEncrypted(
+      prefs[Keys.CONTACTS_JSON] = encryptNonEmpty(
         encodeContacts(existingContacts.filterNot { it.peerId.equals(normalized, ignoreCase = true) })
       )
     }
@@ -311,7 +272,7 @@ class DecentralizedRepository(
     val normalized = peerId.trim().lowercase()
     context.decentralizedDataStore.edit { prefs ->
       val currentBlocked = decodeBlocked(crypto.decrypt(prefs[Keys.BLOCKED_JSON].orEmpty()))
-      prefs[Keys.BLOCKED_JSON] = requireEncrypted(encodeBlocked(currentBlocked.filterNot { it.peerId == normalized }))
+      prefs[Keys.BLOCKED_JSON] = encryptNonEmpty(encodeBlocked(currentBlocked.filterNot { it.peerId == normalized }))
     }
   }
 
@@ -357,13 +318,12 @@ class DecentralizedRepository(
   }
 
   suspend fun saveIceSettings(settings: IceServerSettings) = withContext(Dispatchers.IO) {
-    val encryptedCred = requireEncrypted(settings.customTurnCredential.trim())
     context.decentralizedDataStore.edit { prefs ->
       prefs[Keys.ENABLE_PUBLIC_STUN] = settings.enablePublicStun
       prefs[Keys.CUSTOM_STUN_URL] = settings.customStunUrl.trim()
       prefs[Keys.CUSTOM_TURN_URL] = settings.customTurnUrl.trim()
       prefs[Keys.CUSTOM_TURN_USER] = settings.customTurnUsername.trim()
-      prefs[Keys.CUSTOM_TURN_PASS] = encryptedCred
+      prefs[Keys.CUSTOM_TURN_PASS] = crypto.encrypt(settings.customTurnCredential.trim())
     }
   }
 
@@ -392,16 +352,15 @@ class DecentralizedRepository(
   }
 
   suspend fun saveAppLockSettings(enabled: Boolean, newPin: String? = null) = withContext(Dispatchers.IO) {
-    val encryptedHash = newPin?.trim()?.takeIf { it.isNotEmpty() }?.let { clean ->
-      requireEncrypted(AppLockPinHasher.hashPin(clean))
-    }
     context.decentralizedDataStore.edit { prefs ->
       prefs[Keys.APP_LOCK_ENABLED] = enabled
       if (newPin != null) {
-        if (encryptedHash == null) {
+        val clean = newPin.trim()
+        if (clean.isEmpty()) {
           prefs.remove(Keys.APP_LOCK_PIN_HASH)
         } else {
-          prefs[Keys.APP_LOCK_PIN_HASH] = encryptedHash
+          val hashed = AppLockPinHasher.hashPin(clean)
+          prefs[Keys.APP_LOCK_PIN_HASH] = encryptNonEmpty(hashed)
         }
       }
     }
@@ -448,22 +407,10 @@ class DecentralizedRepository(
       return@withContext null
     }
 
-    val encPriv = requireEncrypted(priv)
-    val encContacts = obj.optJSONArray("contacts")?.let {
-      requireEncrypted(encodeContacts(decodeContacts(it.toString())))
-    }
-    val encBlocked = obj.optJSONArray("blocked")?.let {
-      requireEncrypted(encodeBlocked(decodeBlocked(it.toString())))
-    }
-    val iceObj = obj.optJSONObject("iceSettings")
-    val encTurnPass = iceObj?.let {
-      requireEncrypted(it.safeString("customTurnCredential", "").trim())
-    }
-
     context.decentralizedDataStore.edit { prefs ->
       prefs[Keys.PEER_ID] = peerId
       prefs[Keys.PUBLIC_KEY] = pub
-      prefs[Keys.PRIVATE_KEY] = encPriv
+      prefs[Keys.PRIVATE_KEY] = crypto.encrypt(priv)
       prefs[Keys.ALIAS] = obj.safeString("alias", "")
       val restoredAvatar = obj.safeString("profileImageUri", "")
       if (restoredAvatar.isNotBlank()) {
@@ -471,11 +418,11 @@ class DecentralizedRepository(
       }
       prefs[Keys.PRESENCE] = obj.safeString("presence", PresenceStatus.ONLINE.name)
       prefs[Keys.STRICT_AUTHORIZED_ONLY] = obj.safeBoolean("strictAuthorizedOnly", false)
-      if (encContacts != null) {
-        prefs[Keys.CONTACTS_JSON] = encContacts
+      obj.optJSONArray("contacts")?.let {
+        prefs[Keys.CONTACTS_JSON] = encryptNonEmpty(encodeContacts(decodeContacts(it.toString())))
       }
-      if (encBlocked != null) {
-        prefs[Keys.BLOCKED_JSON] = encBlocked
+      obj.optJSONArray("blocked")?.let {
+        prefs[Keys.BLOCKED_JSON] = encryptNonEmpty(encodeBlocked(decodeBlocked(it.toString())))
       }
       obj.optJSONArray("relays")?.let {
         val validatedRelays = decodeRelays(it.toString())
@@ -483,42 +430,20 @@ class DecentralizedRepository(
           prefs[Keys.RELAYS_JSON] = encodeRelays(validatedRelays)
         }
       }
-      if (iceObj != null) {
-        prefs[Keys.ENABLE_PUBLIC_STUN] = iceObj.safeBoolean("enablePublicStun", true)
-        prefs[Keys.CUSTOM_STUN_URL] = iceObj.safeString("customStunUrl", "")
-        prefs[Keys.CUSTOM_TURN_URL] = iceObj.safeString("customTurnUrl", "")
-        prefs[Keys.CUSTOM_TURN_USER] = iceObj.safeString("customTurnUsername", "")
-        prefs[Keys.CUSTOM_TURN_PASS] = encTurnPass.orEmpty()
+      obj.optJSONObject("iceSettings")?.let { ice ->
+        prefs[Keys.ENABLE_PUBLIC_STUN] = ice.safeBoolean("enablePublicStun", true)
+        prefs[Keys.CUSTOM_STUN_URL] = ice.safeString("customStunUrl", "")
+        prefs[Keys.CUSTOM_TURN_URL] = ice.safeString("customTurnUrl", "")
+        prefs[Keys.CUSTOM_TURN_USER] = ice.safeString("customTurnUsername", "")
+        prefs[Keys.CUSTOM_TURN_PASS] = crypto.encrypt(ice.safeString("customTurnCredential", ""))
       }
     }
     LocalCryptoIdentity(peerId, pub, priv)
   }
 
-  private suspend fun decryptOnIo(stored: String): String = withContext(Dispatchers.IO) {
-    if (stored.isBlank()) return@withContext ""
-    withTimeoutOrNull(KEYSTORE_OPERATION_TIMEOUT_MS) {
-      crypto.decrypt(stored)
-    }.orEmpty()
-  }
-
-  private suspend fun requireEncryptedOnIo(plaintext: String): String = withContext(Dispatchers.IO) {
-    withTimeout(KEYSTORE_OPERATION_TIMEOUT_MS) {
-      requireEncrypted(plaintext)
-    }
-  }
-
-  private fun requireEncrypted(plaintext: String): String {
+  private fun encryptNonEmpty(plaintext: String): String {
     if (plaintext.isBlank()) return ""
-    val encrypted = crypto.encrypt(plaintext)
-    check(encrypted.isNotBlank() && crypto.isEncrypted(encrypted)) {
-      "SecureStorageCrypto failed to encrypt sensitive repository data"
-    }
-    return encrypted
-  }
-
-  companion object {
-    private const val TAG = "DecentralizedRepo"
-    private const val KEYSTORE_OPERATION_TIMEOUT_MS = 5_000L
+    return crypto.encrypt(plaintext).ifBlank { plaintext }
   }
 
   private fun encodeContacts(list: List<DecentralizedPeer>): String {

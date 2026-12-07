@@ -45,7 +45,6 @@ import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -97,7 +96,6 @@ fun SubscriberGateScreen(
   authorizedSubscribers: List<SubscriberCode>,
   appLanguage: AppLanguage,
   themeMode: AppThemeMode,
-  isUnlocking: Boolean = false,
   onDisplayNameChange: (String) -> Unit,
   onAliasChange: (String) -> Unit,
   onSubscriberCodeChange: (String) -> Unit,
@@ -367,7 +365,7 @@ fun SubscriberGateScreen(
               },
               singleLine = true,
               keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-              keyboardActions = KeyboardActions(onDone = { if (!isUnlocking) onUnlockClick() }),
+              keyboardActions = KeyboardActions(onDone = { onUnlockClick() }),
               colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = colors.accentTeal,
                 unfocusedBorderColor = colors.border,
@@ -454,12 +452,9 @@ fun SubscriberGateScreen(
 
             Button(
               onClick = onUnlockClick,
-              enabled = !isUnlocking,
               colors = ButtonDefaults.buttonColors(
                 containerColor = colors.accentTeal,
                 contentColor = colors.onAccent,
-                disabledContainerColor = colors.accentTeal.copy(alpha = 0.65f),
-                disabledContentColor = colors.onAccent.copy(alpha = 0.85f),
               ),
               shape = MaterialTheme.shapes.medium,
               modifier = Modifier
@@ -467,25 +462,9 @@ fun SubscriberGateScreen(
                 .height(52.dp)
                 .testTag("unlock_room_button"),
             ) {
-              if (isUnlocking) {
-                CircularProgressIndicator(
-                  color = colors.onAccent,
-                  strokeWidth = 2.5.dp,
-                  modifier = Modifier
-                    .size(20.dp)
-                    .testTag("unlock_room_loading"),
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                  text = strings.extra.unlockingWorkspaceLabel,
-                  style = MaterialTheme.typography.labelLarge,
-                  fontWeight = FontWeight.Bold,
-                )
-              } else {
-                Icon(Icons.Rounded.LockOpen, contentDescription = null, modifier = Modifier.size(20.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(strings.enterWorkspaceBtn, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-              }
+              Icon(Icons.Rounded.LockOpen, contentDescription = null, modifier = Modifier.size(20.dp))
+              Spacer(modifier = Modifier.width(8.dp))
+              Text(strings.enterWorkspaceBtn, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
             }
 
             Row(

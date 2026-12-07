@@ -28,7 +28,6 @@ import com.example.signaling.safeBoolean
 import com.example.signaling.safeInt
 import com.example.signaling.safeLong
 import com.example.signaling.safeString
-import com.example.signaling.safeStringAt
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -45,7 +44,6 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import org.json.JSONArray
 import org.json.JSONObject
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
@@ -109,9 +107,6 @@ sealed interface WebRtcEvent {
     val replyToId: String?,
     val replyToSender: String?,
     val replyToPreview: String?,
-    val linkUrl: String? = null,
-    val linkTitle: String? = null,
-    val mentionedPeerIds: List<String> = emptyList(),
   ) : WebRtcEvent
 
   data class FileMetadataReceived(
@@ -191,19 +186,6 @@ sealed interface WebRtcEvent {
     val messageId: String,
     val fileId: String,
     val senderId: String,
-  ) : WebRtcEvent
-  data class MentionReceived(
-    val conversationId: String,
-    val messageId: String,
-    val targetPeerId: String,
-    val senderId: String,
-    val senderName: String,
-  ) : WebRtcEvent
-  data class SwarmJoinReceived(
-    val conversationId: String,
-    val peerId: String,
-    val displayName: String,
-    val groupTitle: String = "",
   ) : WebRtcEvent
   data class RemotePeerInfo(
     val peerKey: String,
@@ -361,36 +343,6 @@ class WebRtcEngine(context: Context) {
 
     @Volatile
     private var isPeerConnectionFactoryInitialized: Boolean = false
-
-    fun buildMentionControlJson(
-      conversationId: String,
-      targetPeerId: String,
-      senderId: String,
-      senderName: String,
-      messageId: String = "",
-    ): JSONObject = JSONObject().apply {
-      put("kind", "ctrl")
-      put("action", "mention")
-      put("conversationId", conversationId)
-      put("targetPeerId", targetPeerId)
-      put("senderId", senderId)
-      put("senderName", senderName)
-      if (messageId.isNotBlank()) put("messageId", messageId)
-    }
-
-    fun buildSwarmJoinControlJson(
-      conversationId: String,
-      peerId: String,
-      displayName: String,
-      groupTitle: String = "",
-    ): JSONObject = JSONObject().apply {
-      put("kind", "ctrl")
-      put("action", "swarm_join")
-      put("conversationId", conversationId)
-      put("peerId", peerId)
-      put("displayName", displayName)
-      if (groupTitle.isNotBlank()) put("groupTitle", groupTitle)
-    }
   }
 
   private val appContext = context.applicationContext
@@ -454,6 +406,7 @@ class WebRtcEngine(context: Context) {
   private var savedAudioStatesBeforeVoiceNote: Pair<Boolean, Map<String, Boolean>>? = null
   private var audioResetJob: Job? = null
   private var audioWatchdogJob: Job? = null
+  private var persistentAudioWatchdogJob: Job? = null
   private var audioModeListener: Any? = null
 
   private val _events = MutableSharedFlow<WebRtcEvent>(extraBufferCapacity = 128)
@@ -467,6 +420,9 @@ class WebRtcEngine(context: Context) {
 
   private val _remotePeerMedia = MutableStateFlow<Map<String, RemotePeerMediaState>>(emptyMap())
   val remotePeerMedia: StateFlow<Map<String, RemotePeerMediaState>> = _remotePeerMedia.asStateFlow()
+
+  @Volatile
+  var isCallActive: Boolean = false
 
   @Volatile
   private var isCallMediaAllowed: Boolean = false
@@ -665,6 +621,13 @@ class WebRtcEngine(context: Context) {
     Camera2Enumerator(appContext).deviceNames.isNotEmpty()
   }.getOrDefault(false)
 
+  fun hasBothCameras(): Boolean = runCatching {
+    val enumerator = Camera2Enumerator(appContext)
+    val hasFront = enumerator.deviceNames.any { enumerator.isFrontFacing(it) }
+    val hasBack = enumerator.deviceNames.any { enumerator.isBackFacing(it) }
+    hasFront && hasBack
+  }.getOrDefault(false)
+
   fun attachLocalRenderer(renderer: SurfaceViewRenderer?) {
     if (localRenderer === renderer) {
       if (renderer != null) {
@@ -805,6 +768,8 @@ class WebRtcEngine(context: Context) {
     }
     publishAggregateMediaState()
   }
+
+  fun isCallMediaEnabled(): Boolean = isCallMediaAllowed
 
   fun isPeerDataChannelOpen(peerKey: String): Boolean =
     findBestSlot(peerKey)?.dataChannel?.state() == DataChannel.State.OPEN
@@ -947,7 +912,7 @@ class WebRtcEngine(context: Context) {
 
   private fun ensurePeerConnection(peerKey: String = DEFAULT_PEER_KEY): PeerConnection? {
     if (isCallMediaAllowed || localAudioTrack != null) {
-      stopAudioWatchdog()
+      stopPersistentAudioWatchdog()
     }
     val slot = getOrCreateSlot(peerKey)
     slot.peerConnection?.let { return it }
@@ -1576,9 +1541,7 @@ class WebRtcEngine(context: Context) {
     replyToSender: String? = null,
     replyToPreview: String? = null,
     targetPeerKey: String? = null,
-    mentionedPeerIds: List<String> = emptyList(),
   ): Boolean {
-    val extractedLink = com.example.model.LinkPreviewExtractor.extract(text)
     val payload = JSONObject().apply {
       put("kind", "chat")
       put("id", id)
@@ -1591,13 +1554,6 @@ class WebRtcEngine(context: Context) {
       if (!replyToId.isNullOrBlank()) put("replyToId", replyToId)
       if (!replyToSender.isNullOrBlank()) put("replyToSender", replyToSender)
       if (!replyToPreview.isNullOrBlank()) put("replyToPreview", replyToPreview)
-      if (extractedLink != null) {
-        put("linkUrl", extractedLink.url)
-        put("linkTitle", extractedLink.title)
-      }
-      if (mentionedPeerIds.isNotEmpty()) {
-        put("mentionedPeerIds", JSONArray(mentionedPeerIds))
-      }
     }
     return if (!targetPeerKey.isNullOrBlank()) {
       val slot = peerSessions[normalizePeerKey(targetPeerKey)] ?: peerSessions[targetPeerKey]
@@ -1901,56 +1857,6 @@ class WebRtcEngine(context: Context) {
     } else {
       broadcastControlMessageBoolean(payload)
     }
-  }
-
-  fun sendMentionSignal(
-    conversationId: String,
-    targetPeerId: String,
-    senderId: String,
-    senderName: String,
-    messageId: String = "",
-    targetPeerKey: String? = null,
-  ): Boolean {
-    val cleanTarget = targetPeerId.trim()
-    if (cleanTarget.isEmpty()) return false
-    val payload = buildMentionControlJson(
-      conversationId = conversationId,
-      targetPeerId = cleanTarget,
-      senderId = senderId,
-      senderName = senderName,
-      messageId = messageId,
-    )
-    val preferredKey = targetPeerKey?.takeIf { it.isNotBlank() } ?: cleanTarget
-    val slot = synchronized(sessionLock) {
-      peerSessions[normalizePeerKey(preferredKey)] ?: peerSessions[preferredKey]
-    }
-    if (sendControlMessageToSlotBoolean(slot, payload)) {
-      return true
-    }
-    return broadcastControlMessageBoolean(payload)
-  }
-
-  fun sendSwarmJoinSignal(
-    conversationId: String,
-    peerId: String,
-    displayName: String,
-    groupTitle: String = "",
-    targetPeerKey: String? = null,
-  ): Boolean {
-    if (conversationId.isBlank() || peerId.isBlank()) return false
-    val payload = buildSwarmJoinControlJson(
-      conversationId = conversationId,
-      peerId = peerId,
-      displayName = displayName,
-      groupTitle = groupTitle,
-    )
-    if (!targetPeerKey.isNullOrBlank()) {
-      val slot = synchronized(sessionLock) {
-        peerSessions[normalizePeerKey(targetPeerKey)] ?: peerSessions[targetPeerKey]
-      }
-      if (sendControlMessageToSlotBoolean(slot, payload)) return true
-    }
-    return broadcastControlMessageBoolean(payload)
   }
 
   fun sendMessageAck(
@@ -2317,7 +2223,6 @@ class WebRtcEngine(context: Context) {
   private fun handleInboundDataChannelMessage(slot: PeerSessionSlot, raw: String) {
     val parsed = runCatching { JSONObject(raw) }.getOrNull()
     if (parsed == null) {
-      val extractedLink = com.example.model.LinkPreviewExtractor.extract(raw)
       emitEvent(
         WebRtcEvent.ChatMessageReceived(
           id = UUID.randomUUID().toString(),
@@ -2330,8 +2235,6 @@ class WebRtcEngine(context: Context) {
           replyToId = null,
           replyToSender = null,
           replyToPreview = null,
-          linkUrl = extractedLink?.url,
-          linkTitle = extractedLink?.title,
         )
       )
       return
@@ -2569,34 +2472,6 @@ class WebRtcEngine(context: Context) {
               )
             }
           }
-          "mention" -> {
-            val mentionedId = parsed.safeString("targetPeerId").trim()
-            if (mentionedId.isNotEmpty()) {
-              emitEvent(
-                WebRtcEvent.MentionReceived(
-                  conversationId = parsed.safeString("conversationId"),
-                  messageId = parsed.safeString("messageId"),
-                  targetPeerId = mentionedId,
-                  senderId = parsed.safeString("senderId").ifBlank { slot.peerKey },
-                  senderName = parsed.safeString("senderName", "الطرف الآخر").take(80),
-                )
-              )
-            }
-          }
-          "swarm_join" -> {
-            val convId = parsed.safeString("conversationId").trim()
-            val joinedPeerId = parsed.safeString("peerId").ifBlank { slot.peerKey }.trim()
-            if (convId.isNotEmpty() && joinedPeerId.isNotEmpty()) {
-              emitEvent(
-                WebRtcEvent.SwarmJoinReceived(
-                  conversationId = convId,
-                  peerId = joinedPeerId,
-                  displayName = parsed.safeString("displayName", "عضو جديد").take(80),
-                  groupTitle = parsed.safeString("groupTitle", "").take(120),
-                )
-              )
-            }
-          }
         }
       }
       "file_meta" -> {
@@ -2666,26 +2541,6 @@ class WebRtcEngine(context: Context) {
       else -> {
         val msgId = parsed.safeString("id").ifEmpty { UUID.randomUUID().toString() }
         val convId = parsed.safeString("conversationId")
-        val msgText = parsed.safeString("text", raw)
-        val extractedFromText = com.example.model.LinkPreviewExtractor.extract(msgText)
-        val safeRemoteUrl = com.example.model.LinkPreviewExtractor.sanitizeHttpUrl(
-          parsed.safeString("linkUrl")
-        )
-        val resolvedLinkUrl = safeRemoteUrl ?: extractedFromText?.url
-        val resolvedLinkTitle = if (resolvedLinkUrl != null) {
-          parsed.safeString("linkTitle").trim().take(120).ifBlank {
-            com.example.model.LinkPreviewExtractor.extractSiteTitle(resolvedLinkUrl)
-          }
-        } else null
-        val mentionedIds = buildList {
-          val mArr = parsed.optJSONArray("mentionedPeerIds")
-          if (mArr != null) {
-            for (idx in 0 until mArr.length()) {
-              val pid = mArr.safeStringAt(idx).trim()
-              if (pid.isNotEmpty()) add(pid)
-            }
-          }
-        }
         emitEvent(
           WebRtcEvent.ChatMessageReceived(
             id = msgId,
@@ -2693,14 +2548,11 @@ class WebRtcEngine(context: Context) {
             senderId = parsed.safeString("senderId"),
             senderName = parsed.safeString("sender", "الطرف الآخر").take(80),
             subscriberId = parsed.safeString("subscriberId", "P2P"),
-            text = msgText,
+            text = parsed.safeString("text", raw),
             timestampMillis = parsed.safeLong("ts", System.currentTimeMillis()),
             replyToId = parsed.safeString("replyToId").ifBlank { null },
             replyToSender = parsed.safeString("replyToSender").ifBlank { null },
             replyToPreview = parsed.safeString("replyToPreview").ifBlank { null },
-            linkUrl = resolvedLinkUrl,
-            linkTitle = resolvedLinkTitle,
-            mentionedPeerIds = mentionedIds,
           )
         )
       }
@@ -2759,7 +2611,8 @@ class WebRtcEngine(context: Context) {
     return@synchronized runCatching {
       audioResetJob?.cancel()
       audioResetJob = null
-      stopAudioWatchdog()
+      stopPersistentAudioWatchdog()
+      isCallActive = true
       isCallMediaAllowed = true
       runCatching { audioDeviceModule?.setMicrophoneMute(false) }
       runCatching { audioDeviceModule?.setSpeakerMute(false) }
@@ -2814,6 +2667,10 @@ class WebRtcEngine(context: Context) {
       if (renegotiate) triggerAutoRenegotiationIfReady()
       true
     }.getOrElse { err ->
+      if (localAudioTrack == null) {
+        isCallActive = false
+        isCallMediaAllowed = false
+      }
       emitEvent(
         WebRtcEvent.MediaWarning(
           "تعذر تشغيل الميكروفون (${err.localizedMessage ?: "مقيد"}). الدردشة النصية وتبادل الإشارات ما زالا يعملان."
@@ -2864,6 +2721,7 @@ class WebRtcEngine(context: Context) {
   }
 
   private fun configureAudioRouting(speakerOn: Boolean) {
+    if (!isCallActive) return
     lastSpeakerOn = speakerOn
     if (!isCallMediaAllowed) return
     val am = audioManager ?: return
@@ -2938,6 +2796,7 @@ class WebRtcEngine(context: Context) {
     audioResetJob?.cancel()
     audioResetJob = null
     stopAudioWatchdog()
+    isCallActive = false
     isCallMediaAllowed = false
     val am = audioManager ?: return
     runCatching {
@@ -2970,7 +2829,9 @@ class WebRtcEngine(context: Context) {
     }
   }
 
-  fun stopAudioWatchdog() {
+  fun stopPersistentAudioWatchdog() {
+    persistentAudioWatchdogJob?.cancel()
+    persistentAudioWatchdogJob = null
     audioWatchdogJob?.cancel()
     audioWatchdogJob = null
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -2982,40 +2843,33 @@ class WebRtcEngine(context: Context) {
     audioModeListener = null
   }
 
-  fun startAudioWatchdog() {
-    stopAudioWatchdog()
+  fun stopAudioWatchdog() = stopPersistentAudioWatchdog()
+
+  fun startPersistentAudioWatchdog() {
+    stopPersistentAudioWatchdog()
     val am = audioManager ?: return
-    val isCurrentlyIdle = (!isCallMediaAllowed && localAudioTrack == null) || activePeerCount() == 0
-    if (isCurrentlyIdle && runCatching { am.mode == AudioManager.MODE_IN_COMMUNICATION }.getOrDefault(false)) {
-      enforceNormalSpeakerAudioState(am)
-    }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-      // Event-driven listener on API 31+ avoids periodic polling wakeups when idle.
       val listener = AudioManager.OnModeChangedListener { mode ->
-        val noActiveCall = (!isCallMediaAllowed && localAudioTrack == null) || activePeerCount() == 0
+        val noActiveCall = !isCallActive || (!isCallMediaAllowed && localAudioTrack == null) || activePeerCount() == 0
         if (noActiveCall && mode == AudioManager.MODE_IN_COMMUNICATION) {
           enforceNormalSpeakerAudioState(am)
         }
       }
       audioModeListener = listener
       runCatching { am.addOnModeChangedListener(appContext.mainExecutor, listener) }
-      return
     }
-    // Pre-API 31 fallback: bounded post-call settle check (exits cleanly once audio mode settles).
-    audioWatchdogJob = scope.launch(Dispatchers.Default) {
-      repeat(15) { attempt ->
+    persistentAudioWatchdogJob = scope.launch(Dispatchers.Default) {
+      while (isActive) {
         delay(1_000L)
-        if (!isActive) return@launch
-        val noActiveCall = (!isCallMediaAllowed && localAudioTrack == null) || activePeerCount() == 0
-        if (!noActiveCall) return@launch
+        val noActiveCall = !isCallActive || (!isCallMediaAllowed && localAudioTrack == null) || activePeerCount() == 0
+        if (!noActiveCall) continue
         val currentMode = runCatching { am.mode }.getOrNull()
         if (currentMode == AudioManager.MODE_IN_COMMUNICATION) {
           enforceNormalSpeakerAudioState(am)
-        } else if (attempt >= 3) {
-          return@launch
         }
       }
     }
+    audioWatchdogJob = persistentAudioWatchdogJob
   }
 
   private fun enforceNormalSpeakerAudioState(am: AudioManager) {
@@ -3047,8 +2901,11 @@ class WebRtcEngine(context: Context) {
     runCatching { audioDeviceModule?.setSpeakerMute(false) }
   }
 
+  fun startAudioWatchdog() = startPersistentAudioWatchdog()
+
   fun resetAudioRouting() {
     synchronized(mediaLock) {
+      isCallActive = false
       isCallMediaAllowed = false
       val slots = synchronized(sessionLock) { peerSessions.values.toList() }
       slots.forEach { slot ->
@@ -3086,6 +2943,7 @@ class WebRtcEngine(context: Context) {
   }
 
   fun stopAudio(resetRouting: Boolean = true) = synchronized(mediaLock) {
+    isCallActive = false
     val slots = synchronized(sessionLock) { peerSessions.values.toList() }
     slots.forEach { slot ->
       if (resetRouting) {
@@ -3492,6 +3350,7 @@ class WebRtcEngine(context: Context) {
     stopAudioWatchdog()
     stopVideo()
     stopAudio(resetRouting = !forIncomingRing)
+    isCallActive = false
     isCallMediaAllowed = false
     if (forIncomingRing) {
       prepareAudioForRinging()
@@ -3555,7 +3414,8 @@ class WebRtcEngine(context: Context) {
     // 1. إغلاق وتدمير مسارات الصوت والفيديو وإلغاء أي مراقب صوت قديم لمنع التكرار
     audioResetJob?.cancel()
     audioResetJob = null
-    stopAudioWatchdog()
+    stopPersistentAudioWatchdog()
+    isCallActive = false
     isCallMediaAllowed = false
     stopVideo()
     stopAudio()
@@ -3575,18 +3435,18 @@ class WebRtcEngine(context: Context) {
     publishAggregateMediaState()
     emitEvent(WebRtcEvent.NetworkPathDetected(DEFAULT_PEER_KEY, NetworkPathType.UNKNOWN))
 
-    // 3. تحرير الصوت قسرياً وتفعيل المراقب الدائم عند الحاجة
+    // 3. تحرير الصوت قسرياً وتفعيل المراقب الدائم (Persistent Audio Watchdog) عند الحاجة
     forceReleaseAudio()
     if (restartAudioWatchdog) {
       scheduleDelayedAudioRoutingReset()
-      startAudioWatchdog()
+      startPersistentAudioWatchdog()
     }
   }
 
   fun dispose() {
     audioResetJob?.cancel()
     audioResetJob = null
-    stopAudioWatchdog()
+    stopPersistentAudioWatchdog()
     upnpPortMapper.dispose()
     resetConnection(restartAudioWatchdog = false)
     forceReleaseAudio()

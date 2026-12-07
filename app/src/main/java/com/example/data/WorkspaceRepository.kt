@@ -36,8 +36,6 @@ class WorkspaceRepository(private val context: Context) {
   private val workspaceFile: File get() = File(context.filesDir, "mirsal_workspace.json")
   private val attachmentsDir: File
     get() = File(context.filesDir, "attachments").apply { mkdirs() }
-  private val groupAvatarsDir: File
-    get() = File(context.filesDir, "group_avatars").apply { mkdirs() }
 
   suspend fun loadWorkspace(): WorkspaceSnapshot = withContext(Dispatchers.IO) {
     if (!workspaceFile.exists()) return@withContext WorkspaceSnapshot()
@@ -157,36 +155,6 @@ class WorkspaceRepository(private val context: Context) {
     )
   }
 
-  suspend fun copyUriToLocalGroupAvatar(uri: Uri, groupIdHint: String = "swarm"): String? =
-    withContext(Dispatchers.IO) {
-      runCatching {
-        val resolver = context.contentResolver
-        val bytes = resolver.openInputStream(uri)?.use { input ->
-          val buffer = java.io.ByteArrayOutputStream()
-          val chunk = ByteArray(8192)
-          var total = 0
-          val maxBytes = 10 * 1024 * 1024
-          while (true) {
-            val read = input.read(chunk)
-            if (read <= 0) break
-            total += read
-            if (total > maxBytes) return@runCatching null
-            buffer.write(chunk, 0, read)
-          }
-          buffer.toByteArray()
-        } ?: return@runCatching null
-        if (bytes.isEmpty()) return@runCatching null
-        val safeHint = groupIdHint.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(32).ifBlank { "swarm" }
-        val baseDir = groupAvatarsDir
-        val destFile = File(baseDir, "${safeHint}_${System.currentTimeMillis()}.jpg")
-        if (!destFile.canonicalPath.startsWith(baseDir.canonicalPath + File.separator)) {
-          return@runCatching null
-        }
-        destFile.writeBytes(bytes)
-        Uri.fromFile(destFile).toString()
-      }.getOrNull()
-    }
-
   fun encodeWorkspace(snapshot: WorkspaceSnapshot): JSONObject {
     return JSONObject().apply {
       put("conversations", JSONArray().apply {
@@ -208,7 +176,6 @@ class WorkspaceRepository(private val context: Context) {
               if (c.disappearingDurationMillis > 0L) {
                 put("disappearingDurationMillis", c.disappearingDurationMillis)
               }
-              if (c.avatarUri.isNotBlank()) put("avatarUri", c.avatarUri)
               put("members", JSONArray().apply {
                 c.members.forEach { m ->
                   put(
@@ -247,11 +214,6 @@ class WorkspaceRepository(private val context: Context) {
                   if (msg.replyToPreview != null) put("replyToPreview", msg.replyToPreview)
                   if (msg.isEdited) put("isEdited", true)
                   if (msg.expiryTimeMillis != null) put("expiryTimeMillis", msg.expiryTimeMillis)
-                  if (!msg.linkUrl.isNullOrBlank()) put("linkUrl", msg.linkUrl)
-                  if (!msg.linkTitle.isNullOrBlank()) put("linkTitle", msg.linkTitle)
-                  if (msg.mentionedPeerIds.isNotEmpty()) {
-                    put("mentionedPeerIds", JSONArray(msg.mentionedPeerIds))
-                  }
                   put("reactions", JSONObject().apply {
                     msg.reactions.forEach { (emoji, users) ->
                       put(emoji, JSONArray(users))
@@ -341,7 +303,6 @@ class WorkspaceRepository(private val context: Context) {
             isMuted = o.safeBoolean("isMuted", false),
             pinnedMessageId = o.safeString("pinnedMessageId").ifBlank { null },
             disappearingDurationMillis = o.safeLong("disappearingDurationMillis", 0L).coerceAtLeast(0L),
-            avatarUri = o.safeString("avatarUri", ""),
           )
         )
       }
@@ -392,19 +353,6 @@ class WorkspaceRepository(private val context: Context) {
                 )
               }
             }
-                val msgText = mo.safeString("text", "")
-                val storedLinkUrl = com.example.model.LinkPreviewExtractor.sanitizeHttpUrl(
-                  mo.safeString("linkUrl")
-                )
-                val fallbackLink = if (storedLinkUrl == null) {
-                  com.example.model.LinkPreviewExtractor.extract(msgText)
-                } else null
-                val resolvedUrl = storedLinkUrl ?: fallbackLink?.url
-                val resolvedTitle = if (resolvedUrl != null) {
-                  mo.safeString("linkTitle").ifBlank {
-                    fallbackLink?.title ?: com.example.model.LinkPreviewExtractor.extractSiteTitle(resolvedUrl)
-                  }
-                } else null
             add(
               ChatMessage(
                 id = msgId,
@@ -412,7 +360,7 @@ class WorkspaceRepository(private val context: Context) {
                 senderId = mo.safeString("senderId", ""),
                 senderName = mo.safeString("senderName", "مستخدم"),
                 subscriberId = mo.safeString("subscriberId", ""),
-                text = msgText,
+                text = mo.safeString("text", ""),
                 timestampMillis = mo.safeLong("timestampMillis", 0L),
                 isLocal = mo.safeBoolean("isLocal", false),
                 isSystem = mo.safeBoolean("isSystem", false),
@@ -428,17 +376,6 @@ class WorkspaceRepository(private val context: Context) {
                 attachment = att,
                 isEdited = mo.safeBoolean("isEdited", false),
                 expiryTimeMillis = mo.safeLong("expiryTimeMillis", 0L).takeIf { it > 0L },
-                linkUrl = resolvedUrl,
-                linkTitle = resolvedTitle,
-                mentionedPeerIds = buildList {
-                  val mArr = mo.optJSONArray("mentionedPeerIds")
-                  if (mArr != null) {
-                    for (mIdx in 0 until mArr.length()) {
-                      val pid = mArr.safeStringAt(mIdx).trim()
-                      if (pid.isNotEmpty()) add(pid)
-                    }
-                  }
-                },
               )
             )
           }

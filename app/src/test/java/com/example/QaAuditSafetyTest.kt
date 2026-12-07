@@ -230,25 +230,4 @@ class QaAuditSafetyTest {
     assertEquals("att_vo_1", openedEvent.fileId)
     assertEquals("msg_vo_1", openedEvent.messageId)
   }
-
-  @Test
-  fun `link preview extractor detects http and https urls and blocks unsafe schemes`() {
-    val extracted = com.example.model.LinkPreviewExtractor.extract(
-      "شاهد هذا المستودع https://github.com/google/material-design-icons."
-    )
-    assertNotNull(extracted)
-    assertEquals("https://github.com/google/material-design-icons", extracted!!.url)
-    assertEquals("GitHub (github.com)", extracted.title)
-
-    val httpExtracted = com.example.model.LinkPreviewExtractor.extract(
-      "Visit http://www.example.org/docs?v=1!"
-    )
-    assertNotNull(httpExtracted)
-    assertEquals("http://www.example.org/docs?v=1", httpExtracted!!.url)
-    assertEquals("example.org", httpExtracted.title)
-
-    assertNull(com.example.model.LinkPreviewExtractor.extract("no link in this message"))
-    assertNull(com.example.model.LinkPreviewExtractor.sanitizeHttpUrl("javascript:alert(1)"))
-    assertNull(com.example.model.LinkPreviewExtractor.sanitizeHttpUrl("file:///etc/passwd"))
-  }
 }

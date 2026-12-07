@@ -778,7 +778,6 @@ private fun ConversationRowItem(
       PeerAvatar(
         title = conversation.title,
         seed = conversation.peerId.ifBlank { conversation.id },
-        imageUri = if (isGroup) conversation.avatarUri.ifBlank { null } else null,
         avatarBase64 = if (isGroup) null else avatarBase64,
         presence = if (isGroup) null else conversation.presence,
         isGroup = isGroup,

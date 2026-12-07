@@ -100,7 +100,6 @@ data class ConversationThread(
   val isMuted: Boolean = false,
   val pinnedMessageId: String? = null,
   val disappearingDurationMillis: Long = 0L,
-  val avatarUri: String = "",
 )
 
 @Immutable
@@ -138,9 +137,6 @@ data class ChatMessage(
   val attachment: AttachmentInfo? = null,
   val isEdited: Boolean = false,
   val expiryTimeMillis: Long? = null,
-  val linkUrl: String? = null,
-  val linkTitle: String? = null,
-  val mentionedPeerIds: List<String> = emptyList(),
 )
 
 @Immutable
@@ -414,5 +410,4 @@ data class MirsalUiState(
   val appLockEnabled: Boolean = false,
   val hasAppLockPin: Boolean = false,
   val isPreferencesHydrated: Boolean = false,
-  val isUnlocking: Boolean = false,
 )

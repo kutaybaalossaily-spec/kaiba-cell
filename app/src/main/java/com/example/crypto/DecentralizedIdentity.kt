@@ -32,15 +32,6 @@ data class DecodedPeerCard(
   val publicKeyBase64: String = "",
 )
 
-data class DecodedSwarmInvite(
-  val groupId: String,
-  val title: String = "",
-  val cellKey: String = "",
-  val adminPeerId: String = "",
-  val adminName: String = "",
-  val adminPublicKey: String = "",
-)
-
 data class EncryptedEnvelope(
   val ivBase64: String,
   val cipherBase64: String,
@@ -163,65 +154,6 @@ object DecentralizedIdentityCrypto {
       params += "alias=${java.net.URLEncoder.encode(alias.trim(), "UTF-8")}"
     }
     return "https://kaibacell.app/add?${params.joinToString("&")}"
-  }
-
-  fun buildSwarmInviteLink(
-    groupId: String,
-    title: String = "",
-    cellKey: String = "",
-    adminPeerId: String = "",
-    adminName: String = "",
-  ): String {
-    val cleanId = groupId.trim()
-    val params = mutableListOf("id=${java.net.URLEncoder.encode(cleanId, "UTF-8")}")
-    if (title.isNotBlank()) {
-      params += "title=${java.net.URLEncoder.encode(title.trim(), "UTF-8")}"
-    }
-    if (cellKey.isNotBlank()) {
-      params += "cell=${java.net.URLEncoder.encode(cellKey.trim(), "UTF-8")}"
-    }
-    if (adminPeerId.isNotBlank()) {
-      params += "admin=${java.net.URLEncoder.encode(adminPeerId.trim().lowercase(), "UTF-8")}"
-    }
-    if (adminName.isNotBlank()) {
-      params += "adminName=${java.net.URLEncoder.encode(adminName.trim(), "UTF-8")}"
-    }
-    return "kaibacell://join?${params.joinToString("&")}"
-  }
-
-  fun isSwarmJoinUri(rawInput: String): Boolean {
-    val trimmed = rawInput.trim().lowercase()
-    return trimmed.startsWith("kaibacell://join") ||
-      trimmed.startsWith("https://kaibacell.app/join") ||
-      trimmed.startsWith("http://kaibacell.app/join")
-  }
-
-  fun decodeSwarmInviteLink(rawInput: String): Result<DecodedSwarmInvite> = runCatching {
-    val trimmed = rawInput.trim()
-    require(isSwarmJoinUri(trimmed)) { "رابط الانضمام للمجموعة غير صالح" }
-    val uri = java.net.URI(trimmed)
-    val queryPairs = (uri.rawQuery ?: "")
-      .split("&")
-      .mapNotNull { part ->
-        val idx = part.indexOf('=')
-        if (idx <= 0) null
-        else {
-          val k = java.net.URLDecoder.decode(part.substring(0, idx), "UTF-8")
-          val v = java.net.URLDecoder.decode(part.substring(idx + 1), "UTF-8")
-          k to v
-        }
-      }
-      .toMap()
-    val groupId = queryPairs["id"].orEmpty().trim()
-    require(groupId.isNotEmpty()) { "رابط المجموعة لا يحتوي على معرّف صالح" }
-    DecodedSwarmInvite(
-      groupId = groupId,
-      title = queryPairs["title"].orEmpty().trim(),
-      cellKey = queryPairs["cell"].orEmpty().trim(),
-      adminPeerId = queryPairs["admin"].orEmpty().trim().lowercase(),
-      adminName = queryPairs["adminName"].orEmpty().trim(),
-      adminPublicKey = queryPairs["pubKey"].orEmpty().trim(),
-    )
   }
 
   fun decodePeerCard(rawInput: String): Result<DecodedPeerCard> = runCatching {

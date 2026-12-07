@@ -1,7 +1,6 @@
 package com.example.data
 
 import android.content.Context
-import android.util.Log
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -18,8 +17,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -31,11 +28,6 @@ class SubscriberRepository(
   private val context: Context,
   private val crypto: SecureStorageCrypto = SecureStorageCrypto.default(),
 ) {
-  init {
-    if (crypto.isDefaultKeystoreBackend()) {
-      SecureStorageCrypto.initAppContext(context)
-    }
-  }
 
   private object Keys {
     val SUBSCRIBERS_JSON = stringPreferencesKey("subscribers_json")
@@ -57,7 +49,7 @@ class SubscriberRepository(
       if (raw.isNullOrBlank()) {
         defaultSubscribers
       } else {
-        decodeSubscribers(decryptOnIo(raw)).ifEmpty { defaultSubscribers }
+        decodeSubscribers(crypto.decrypt(raw)).ifEmpty { defaultSubscribers }
       }
     }.flowOn(Dispatchers.IO)
 
@@ -66,38 +58,36 @@ class SubscriberRepository(
 
   val lastSubscriberCodeFlow: Flow<String> =
     context.subscriberDataStore.data.map { prefs ->
-      decryptOnIo(prefs[Keys.LAST_SUBSCRIBER_CODE].orEmpty())
+      crypto.decrypt(prefs[Keys.LAST_SUBSCRIBER_CODE].orEmpty())
     }.flowOn(Dispatchers.IO)
 
   val lastCellKeyFlow: Flow<String> =
     context.subscriberDataStore.data.map { prefs ->
-      decryptOnIo(prefs[Keys.LAST_CELL_KEY].orEmpty())
+      crypto.decrypt(prefs[Keys.LAST_CELL_KEY].orEmpty())
     }.flowOn(Dispatchers.IO)
 
   val autoLoginEnabledFlow: Flow<Boolean> =
     context.subscriberDataStore.data.map { prefs -> prefs[Keys.AUTO_LOGIN_ENABLED] ?: false }.flowOn(Dispatchers.IO)
 
   suspend fun ensureSeeded() = withContext(Dispatchers.IO) {
-    withTimeout(KEYSTORE_OPERATION_TIMEOUT_MS) {
-      val prefs = context.subscriberDataStore.data.first()
-      val rawSubs = prefs[Keys.SUBSCRIBERS_JSON]
-      val rawCode = prefs[Keys.LAST_SUBSCRIBER_CODE]
-      val rawCell = prefs[Keys.LAST_CELL_KEY]
-      val needsMigrate = rawSubs.isNullOrBlank() ||
-        !crypto.isEncrypted(rawSubs) ||
-        (!rawCode.isNullOrBlank() && !crypto.isEncrypted(rawCode)) ||
-        (!rawCell.isNullOrBlank() && !crypto.isEncrypted(rawCell))
-      if (needsMigrate) {
-        context.subscriberDataStore.edit { mutablePrefs ->
-          val decryptedSubs = rawSubs?.let { decryptOnIo(it) }.orEmpty()
-          val list = if (decryptedSubs.isBlank()) defaultSubscribers else decodeSubscribers(decryptedSubs).ifEmpty { defaultSubscribers }
-          mutablePrefs[Keys.SUBSCRIBERS_JSON] = requireEncryptedOnIo(encodeSubscribers(list))
-          if (!rawCode.isNullOrBlank() && !crypto.isEncrypted(rawCode)) {
-            mutablePrefs[Keys.LAST_SUBSCRIBER_CODE] = requireEncryptedOnIo(rawCode)
-          }
-          if (!rawCell.isNullOrBlank() && !crypto.isEncrypted(rawCell)) {
-            mutablePrefs[Keys.LAST_CELL_KEY] = requireEncryptedOnIo(rawCell)
-          }
+    val prefs = context.subscriberDataStore.data.first()
+    val rawSubs = prefs[Keys.SUBSCRIBERS_JSON]
+    val rawCode = prefs[Keys.LAST_SUBSCRIBER_CODE]
+    val rawCell = prefs[Keys.LAST_CELL_KEY]
+    val needsMigrate = rawSubs.isNullOrBlank() ||
+      !crypto.isEncrypted(rawSubs) ||
+      (!rawCode.isNullOrBlank() && !crypto.isEncrypted(rawCode)) ||
+      (!rawCell.isNullOrBlank() && !crypto.isEncrypted(rawCell))
+    if (needsMigrate) {
+      context.subscriberDataStore.edit { mutablePrefs ->
+        val decryptedSubs = rawSubs?.let(crypto::decrypt).orEmpty()
+        val list = if (decryptedSubs.isBlank()) defaultSubscribers else decodeSubscribers(decryptedSubs).ifEmpty { defaultSubscribers }
+        mutablePrefs[Keys.SUBSCRIBERS_JSON] = crypto.encrypt(encodeSubscribers(list))
+        if (!rawCode.isNullOrBlank() && !crypto.isEncrypted(rawCode)) {
+          mutablePrefs[Keys.LAST_SUBSCRIBER_CODE] = crypto.encrypt(rawCode)
+        }
+        if (!rawCell.isNullOrBlank() && !crypto.isEncrypted(rawCell)) {
+          mutablePrefs[Keys.LAST_CELL_KEY] = crypto.encrypt(rawCell)
         }
       }
     }
@@ -112,49 +102,47 @@ class SubscriberRepository(
     if (normalized.isEmpty()) return@withContext null
     val normalizedCell = cellKeyInput.trim()
 
-    withTimeout(KEYSTORE_OPERATION_TIMEOUT_MS) {
-      var result: SubscriberCode? = null
-      context.subscriberDataStore.edit { prefs ->
-        val current = prefs[Keys.SUBSCRIBERS_JSON]
-          ?.let { decryptOnIo(it) }
-          ?.let(::decodeSubscribers)
-          ?.ifEmpty { defaultSubscribers }
-          ?: defaultSubscribers
+    var result: SubscriberCode? = null
+    context.subscriberDataStore.edit { prefs ->
+      val current = prefs[Keys.SUBSCRIBERS_JSON]
+        ?.let(crypto::decrypt)
+        ?.let(::decodeSubscribers)
+        ?.ifEmpty { defaultSubscribers }
+        ?: defaultSubscribers
 
-        val existingIdx = current.indexOfFirst { normalizeCode(it.code) == normalized }
-        val updatedList = if (existingIdx >= 0) {
-          val existing = current[existingIdx]
-          val updatedEntry = existing.copy(
-            isEnabled = true,
-            cellKey = normalizedCell.ifBlank { existing.cellKey },
-          )
-          result = updatedEntry
-          current.toMutableList().apply { set(existingIdx, updatedEntry) }
+      val existingIdx = current.indexOfFirst { normalizeCode(it.code) == normalized }
+      val updatedList = if (existingIdx >= 0) {
+        val existing = current[existingIdx]
+        val updatedEntry = existing.copy(
+          isEnabled = true,
+          cellKey = normalizedCell.ifBlank { existing.cellKey },
+        )
+        result = updatedEntry
+        current.toMutableList().apply { set(existingIdx, updatedEntry) }
+      } else {
+        val label = if (normalizedCell.isNotBlank()) {
+          "مشترك • خلية $normalizedCell"
         } else {
-          val label = if (normalizedCell.isNotBlank()) {
-            "مشترك • خلية $normalizedCell"
-          } else {
-            "مستخدم مفتوح (${displayName.trim().ifBlank { "عضو" }})"
-          }
-          val newEntry = SubscriberCode(
-            code = normalized,
-            label = label,
-            isVip = normalized.startsWith("VIP"),
-            isEnabled = true,
-            cellKey = normalizedCell,
-          )
-          result = newEntry
-          current + newEntry
+          "مستخدم مفتوح (${displayName.trim().ifBlank { "عضو" }})"
         }
-
-        prefs[Keys.SUBSCRIBERS_JSON] = requireEncryptedOnIo(encodeSubscribers(updatedList))
-        prefs[Keys.LAST_DISPLAY_NAME] = displayName.trim()
-        prefs[Keys.LAST_SUBSCRIBER_CODE] = requireEncryptedOnIo(normalized)
-        prefs[Keys.LAST_CELL_KEY] = requireEncryptedOnIo(normalizedCell)
-        prefs[Keys.AUTO_LOGIN_ENABLED] = true
+        val newEntry = SubscriberCode(
+          code = normalized,
+          label = label,
+          isVip = normalized.startsWith("VIP"),
+          isEnabled = true,
+          cellKey = normalizedCell,
+        )
+        result = newEntry
+        current + newEntry
       }
-      result
+
+      prefs[Keys.SUBSCRIBERS_JSON] = crypto.encrypt(encodeSubscribers(updatedList))
+      prefs[Keys.LAST_DISPLAY_NAME] = displayName.trim()
+      prefs[Keys.LAST_SUBSCRIBER_CODE] = crypto.encrypt(normalized)
+      prefs[Keys.LAST_CELL_KEY] = crypto.encrypt(normalizedCell)
+      prefs[Keys.AUTO_LOGIN_ENABLED] = true
     }
+    result
   }
 
   suspend fun setAutoLoginEnabled(enabled: Boolean) = withContext(Dispatchers.IO) {
@@ -170,7 +158,7 @@ class SubscriberRepository(
     if (match != null) {
       context.subscriberDataStore.edit { prefs ->
         prefs[Keys.LAST_DISPLAY_NAME] = displayName.trim()
-        prefs[Keys.LAST_SUBSCRIBER_CODE] = requireEncrypted(match.code)
+        prefs[Keys.LAST_SUBSCRIBER_CODE] = crypto.encrypt(match.code)
       }
     }
     match
@@ -202,7 +190,7 @@ class SubscriberRepository(
           isEnabled = true,
           cellKey = cellKeyInput.trim(),
         )
-        prefs[Keys.SUBSCRIBERS_JSON] = requireEncrypted(encodeSubscribers(updated))
+        prefs[Keys.SUBSCRIBERS_JSON] = crypto.encrypt(encodeSubscribers(updated))
         added = true
       }
     }
@@ -220,7 +208,7 @@ class SubscriberRepository(
       val updated = current.map { item ->
         if (normalizeCode(item.code) == normalized) item.copy(isEnabled = !item.isEnabled) else item
       }
-      prefs[Keys.SUBSCRIBERS_JSON] = requireEncrypted(encodeSubscribers(updated))
+      prefs[Keys.SUBSCRIBERS_JSON] = crypto.encrypt(encodeSubscribers(updated))
     }
   }
 
@@ -236,7 +224,7 @@ class SubscriberRepository(
       if (current.size > 1) {
         val updated = current.filterNot { normalizeCode(it.code) == normalized }
         if (updated.size != current.size) {
-          prefs[Keys.SUBSCRIBERS_JSON] = requireEncrypted(encodeSubscribers(updated))
+          prefs[Keys.SUBSCRIBERS_JSON] = crypto.encrypt(encodeSubscribers(updated))
           removed = true
         }
       }
@@ -246,34 +234,8 @@ class SubscriberRepository(
 
   suspend fun resetDefaults() = withContext(Dispatchers.IO) {
     context.subscriberDataStore.edit { prefs ->
-      prefs[Keys.SUBSCRIBERS_JSON] = requireEncrypted(encodeSubscribers(defaultSubscribers))
+      prefs[Keys.SUBSCRIBERS_JSON] = crypto.encrypt(encodeSubscribers(defaultSubscribers))
     }
-  }
-
-  private suspend fun decryptOnIo(stored: String): String = withContext(Dispatchers.IO) {
-    if (stored.isBlank()) return@withContext ""
-    withTimeoutOrNull(KEYSTORE_OPERATION_TIMEOUT_MS) {
-      crypto.decrypt(stored)
-    }.orEmpty()
-  }
-
-  private suspend fun requireEncryptedOnIo(plaintext: String): String = withContext(Dispatchers.IO) {
-    withTimeout(KEYSTORE_OPERATION_TIMEOUT_MS) {
-      requireEncrypted(plaintext)
-    }
-  }
-
-  private fun requireEncrypted(plaintext: String): String {
-    if (plaintext.isBlank()) return ""
-    val encrypted = crypto.encrypt(plaintext)
-    check(encrypted.isNotBlank() && crypto.isEncrypted(encrypted)) {
-      "SecureStorageCrypto failed to encrypt sensitive subscriber data"
-    }
-    return encrypted
-  }
-
-  companion object {
-    private const val KEYSTORE_OPERATION_TIMEOUT_MS = 5_000L
   }
 
   private fun normalizeCode(code: String): String =

@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -47,7 +46,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.example.model.AttachmentInfo
 import com.example.model.ChatMessage
-import com.example.model.ConversationThread
 import com.example.model.DecentralizedPeer
 import com.example.model.IceServerSettings
 import com.example.model.MirsalUiState
@@ -105,8 +103,6 @@ fun CommunicationRoomScreen(
   onDeleteMessage: (String) -> Unit = {},
   onSetDisappearingDuration: (Long) -> Unit = {},
   onSavePeerToContacts: () -> Unit = {},
-  onBlockPeer: (String, String) -> Unit = { _, _ -> },
-  onUnblockPeer: (String) -> Unit = {},
   onTogglePlayAttachment: (AttachmentInfo) -> Unit,
   onAddMemberToSwarm: (String, (String?) -> Unit) -> Unit,
   onToggleMemberAdmin: (String) -> Unit,
@@ -152,9 +148,6 @@ fun CommunicationRoomScreen(
   onEnterPipMode: () -> Boolean = { false },
   onDownloadAttachment: (AttachmentInfo) -> Unit = {},
   onMarkViewOnceOpened: (String, String) -> Unit = { _, _ -> },
-  onUpdateSwarmGroupAvatar: (Uri) -> Unit = {},
-  onBuildSwarmInviteLink: (ConversationThread) -> String = { "kaibacell://join?id=${it.id}" },
-  onMentionMemberSelected: (peerId: String, displayName: String) -> Unit = { _, _ -> },
 ) {
   val activeConv = remember(uiState.conversations, uiState.activeConversationId) {
     uiState.conversations.firstOrNull { it.id == uiState.activeConversationId }
@@ -266,12 +259,9 @@ fun CommunicationRoomScreen(
               onDeleteMessage = onDeleteMessage,
               onSetDisappearingDuration = onSetDisappearingDuration,
               onSavePeerToContacts = onSavePeerToContacts,
-              onBlockPeer = onBlockPeer,
-              onUnblockPeer = onUnblockPeer,
               onTogglePlayAttachment = onTogglePlayAttachment,
               onDownloadAttachment = onDownloadAttachment,
               onMarkViewOnceOpened = onMarkViewOnceOpened,
-              onMentionMemberSelected = onMentionMemberSelected,
               modifier = Modifier.weight(1f),
             )
             if (uiState.showDetailsDrawer && activeConv != null) {
@@ -284,8 +274,6 @@ fun CommunicationRoomScreen(
                 onAddMemberToSwarm = onAddMemberToSwarm,
                 onToggleMemberAdmin = onToggleMemberAdmin,
                 onRemoveMemberFromSwarm = onRemoveMemberFromSwarm,
-                onUpdateGroupAvatar = onUpdateSwarmGroupAvatar,
-                onBuildSwarmInviteLink = onBuildSwarmInviteLink,
                 onToggleMute = onToggleMuteConversation,
                 onClearMessages = onClearMessages,
                 onLeaveOrDeleteConversation = onLeaveOrDeleteConversation,
@@ -369,12 +357,9 @@ fun CommunicationRoomScreen(
                 onDeleteMessage = onDeleteMessage,
                 onSetDisappearingDuration = onSetDisappearingDuration,
                 onSavePeerToContacts = onSavePeerToContacts,
-                onBlockPeer = onBlockPeer,
-                onUnblockPeer = onUnblockPeer,
                 onTogglePlayAttachment = onTogglePlayAttachment,
                 onDownloadAttachment = onDownloadAttachment,
                 onMarkViewOnceOpened = onMarkViewOnceOpened,
-                onMentionMemberSelected = onMentionMemberSelected,
                 modifier = Modifier.fillMaxSize(),
               )
             }
@@ -394,8 +379,6 @@ fun CommunicationRoomScreen(
                 onAddMemberToSwarm = onAddMemberToSwarm,
                 onToggleMemberAdmin = onToggleMemberAdmin,
                 onRemoveMemberFromSwarm = onRemoveMemberFromSwarm,
-                onUpdateGroupAvatar = onUpdateSwarmGroupAvatar,
-                onBuildSwarmInviteLink = onBuildSwarmInviteLink,
                 onToggleMute = onToggleMuteConversation,
                 onClearMessages = onClearMessages,
                 onLeaveOrDeleteConversation = onLeaveOrDeleteConversation,

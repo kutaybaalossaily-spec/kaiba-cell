@@ -142,13 +142,6 @@ sealed interface SignalingEvent {
     val action: String = "",
     val eventId: String = "",
   ) : SignalingEvent
-  data class SwarmJoinReceived(
-    val conversationId: String,
-    val peerId: String,
-    val displayName: String,
-    val groupTitle: String = "",
-    val targetPeerId: String = "",
-  ) : SignalingEvent
 }
 
 interface SignalingTransport {
@@ -466,24 +459,6 @@ class WebSocketSignalingTransport : SignalingTransport {
     )
   }
 
-  fun sendSwarmJoin(
-    conversationId: String,
-    peerId: String,
-    displayName: String,
-    groupTitle: String = "",
-    targetPeerId: String = "",
-  ): Boolean {
-    return sendOrQueue(
-      SignalingPayloadBuilder.swarmJoin(
-        conversationId = conversationId,
-        peerId = peerId,
-        displayName = displayName,
-        groupTitle = groupTitle,
-        targetPeerId = targetPeerId,
-      )
-    )
-  }
-
   override fun disconnect() {
     manuallyDisconnected = true
     isConnected = false
@@ -649,17 +624,6 @@ internal fun parseSignalingEventJson(obj: JSONObject, localPeerId: String = ""):
         )
       } else null
     }
-    "swarm_join" -> {
-      if (convId.isNotBlank() && fromPeerId.isNotBlank()) {
-        SignalingEvent.SwarmJoinReceived(
-          conversationId = convId,
-          peerId = fromPeerId,
-          displayName = peerName.ifBlank { "عضو جديد" },
-          groupTitle = obj.safeString("groupTitle", ""),
-          targetPeerId = targetPeerId,
-        )
-      } else null
-    }
     else -> null
   }
 }
@@ -778,21 +742,6 @@ internal object SignalingPayloadBuilder {
     if (action.isNotBlank()) put("reactionAction", action)
     if (eventId.isNotBlank()) put("eventId", eventId)
     if (reactorId.isNotBlank()) put("fromPeerId", reactorId)
-    if (targetPeerId.isNotBlank()) put("targetPeerId", targetPeerId)
-  }.toString()
-
-  fun swarmJoin(
-    conversationId: String,
-    peerId: String,
-    displayName: String,
-    groupTitle: String = "",
-    targetPeerId: String = "",
-  ): String = JSONObject().apply {
-    put("type", "swarm_join")
-    put("conversationId", conversationId)
-    put("fromPeerId", peerId)
-    put("peerName", displayName)
-    if (groupTitle.isNotBlank()) put("groupTitle", groupTitle)
     if (targetPeerId.isNotBlank()) put("targetPeerId", targetPeerId)
   }.toString()
 }
@@ -1017,23 +966,6 @@ class LocalLanWebSocketServer {
     targetPeerId = targetPeerId,
   )
 
-  fun sendSwarmJoin(
-    conversationId: String,
-    peerId: String,
-    displayName: String,
-    groupTitle: String = "",
-    targetPeerId: String = "",
-  ): Boolean = sendJsonToTarget(
-    payload = SignalingPayloadBuilder.swarmJoin(
-      conversationId = conversationId,
-      peerId = peerId,
-      displayName = displayName,
-      groupTitle = groupTitle,
-      targetPeerId = targetPeerId,
-    ),
-    targetPeerId = targetPeerId,
-  )
-
   private fun handleClient(session: ClientSession) {
     try {
       runCatching { session.socket.soTimeout = HANDSHAKE_TIMEOUT_MS }
@@ -1099,26 +1031,10 @@ class LocalLanWebSocketServer {
         lineBuf.append(b.toChar())
       }
     }
-    if (headerLines.isEmpty()) return false
-    val requestLine = headerLines.first()
-    if (!requestLine.startsWith("GET ", ignoreCase = false) || !requestLine.contains("HTTP/", ignoreCase = true)) {
-      return false
-    }
-    val upgradeValue = headerLines.firstOrNull {
-      it.startsWith("Upgrade:", ignoreCase = true)
-    }?.substringAfter(":")?.trim().orEmpty()
-    if (!upgradeValue.equals("websocket", ignoreCase = true)) return false
-
-    val connectionValue = headerLines.firstOrNull {
-      it.startsWith("Connection:", ignoreCase = true)
-    }?.substringAfter(":")?.trim().orEmpty()
-    if (!connectionValue.contains("upgrade", ignoreCase = true)) return false
-
     val keyLine = headerLines.firstOrNull {
       it.startsWith("Sec-WebSocket-Key:", ignoreCase = true)
     } ?: return false
     val clientKey = keyLine.substringAfter(":").trim()
-    if (clientKey.isBlank() || clientKey.length > 64) return false
     val acceptHash = MessageDigest.getInstance("SHA-1")
       .digest((clientKey + WS_GUID).toByteArray(Charsets.UTF_8))
     val acceptKey = Base64.encodeToString(acceptHash, Base64.NO_WRAP)

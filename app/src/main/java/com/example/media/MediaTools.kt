@@ -226,17 +226,19 @@ class VoiceNotePlayer(private val context: Context) {
   }
 
   private fun abandonPlaybackFocus() {
-    if (!hasPlaybackFocus && audioFocusRequest == null) return
-    val am = audioManager
+    val am = audioManager ?: run {
+      audioFocusRequest = null
+      hasPlaybackFocus = false
+      return
+    }
     runCatching {
-      if (am != null) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-          audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
-        } else if (hasPlaybackFocus) {
-          @Suppress("DEPRECATION")
-          am.abandonAudioFocus(focusListener)
-        }
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
       }
+      @Suppress("DEPRECATION")
+      am.abandonAudioFocus(focusListener)
+      @Suppress("DEPRECATION")
+      am.abandonAudioFocus(null)
     }
     audioFocusRequest = null
     hasPlaybackFocus = false
@@ -260,15 +262,18 @@ class VoiceNotePlayer(private val context: Context) {
     }
     var localMp: MediaPlayer? = null
     runCatching {
-      // Force audio out of communication/call mode onto the normal speaker output
+      // Ensure audio stays in MODE_NORMAL for media playback without holding communication mode
       runCatching {
         audioManager?.let { am ->
-          am.mode = AudioManager.MODE_NORMAL
+          if (am.mode != AudioManager.MODE_NORMAL) {
+            am.mode = AudioManager.MODE_NORMAL
+          }
           if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             runCatching { am.clearCommunicationDevice() }
+          } else {
+            @Suppress("DEPRECATION")
+            am.isSpeakerphoneOn = false
           }
-          @Suppress("DEPRECATION")
-          am.isSpeakerphoneOn = true
         }
       }
 
@@ -324,6 +329,10 @@ class VoiceNotePlayer(private val context: Context) {
     runCatching { current?.stop() }
     runCatching { current?.release() }
     abandonPlaybackFocus()
+  }
+
+  fun release() {
+    stop()
   }
 }
 

@@ -208,7 +208,6 @@ object IncomingCallFloatingOverlay {
 
   fun dismiss(context: Context) {
     val appCtx = context.applicationContext
-    mainHandler.removeCallbacksAndMessages(null)
     mainHandler.post { dismissInternal(appCtx) }
   }
 

@@ -1,9 +1,5 @@
 package com.example.ui.components
 
-import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
@@ -12,16 +8,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AddAPhoto
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material3.AlertDialog
@@ -171,22 +162,13 @@ fun QrCodeModal(
 @Composable
 fun CreateSwarmModal(
   contacts: List<DecentralizedPeer>,
-  onCreateSwarm: (title: String, memberInputs: List<String>, avatarUri: Uri?, onResult: (String?) -> Unit) -> Unit,
+  onCreateSwarm: (title: String, memberInputs: List<String>, onResult: (String?) -> Unit) -> Unit,
   onDismiss: () -> Unit,
 ) {
   var title by remember { mutableStateOf("") }
   var manualPeerIds by remember { mutableStateOf("") }
-  var selectedAvatarUri by remember { mutableStateOf<Uri?>(null) }
   val selectedContactIds = remember { mutableStateListOf<String>() }
   var error by remember { mutableStateOf<String?>(null) }
-
-  val avatarPicker = rememberLauncherForActivityResult(
-    contract = ActivityResultContracts.PickVisualMedia(),
-  ) { uri ->
-    if (uri != null) {
-      selectedAvatarUri = uri
-    }
-  }
 
   val colors = MirsalTheme.colors
   val strings = LocalStrings.current
@@ -196,59 +178,7 @@ fun CreateSwarmModal(
     containerColor = colors.surface,
     title = { Text(strings.createSwarmTitle, fontWeight = FontWeight.Bold, color = colors.textPrimary) },
     text = {
-      Column(
-        modifier = Modifier.verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-          PeerAvatar(
-            title = title.ifBlank { strings.swarmShort },
-            seed = title.ifBlank { "swarm_new" },
-            imageUri = selectedAvatarUri?.toString(),
-            isGroup = true,
-            size = 60.dp,
-            borderColor = colors.surface,
-            modifier = Modifier
-              .clip(CircleShape)
-              .clickable {
-                avatarPicker.launch(
-                  PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                )
-              }
-              .testTag("create_swarm_avatar_picker"),
-          )
-          OutlinedButton(
-            onClick = {
-              avatarPicker.launch(
-                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-              )
-            },
-            shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(1.dp, colors.accentLavender.copy(alpha = 0.55f)),
-            modifier = Modifier
-              .weight(1f)
-              .heightIn(min = 48.dp)
-              .testTag("create_swarm_avatar_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Rounded.AddAPhoto,
-              contentDescription = null,
-              tint = colors.accentLavender,
-              modifier = Modifier.size(18.dp),
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-              text = if (selectedAvatarUri == null) strings.extra.chooseGroupPhotoBtn else strings.extra.changeGroupPhotoBtn,
-              style = MaterialTheme.typography.labelLarge,
-              color = colors.accentLavender,
-            )
-          }
-        }
-
+      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         OutlinedTextField(
           value = title,
           onValueChange = { title = it; error = null },
@@ -297,7 +227,7 @@ fun CreateSwarmModal(
       Button(
         onClick = {
           val manualList = manualPeerIds.lines().map { it.trim() }.filter { it.isNotEmpty() }
-          onCreateSwarm(title, selectedContactIds.toList() + manualList, selectedAvatarUri) { err ->
+          onCreateSwarm(title, selectedContactIds.toList() + manualList) { err ->
             error = err
           }
         },

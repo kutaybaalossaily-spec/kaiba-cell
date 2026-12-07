@@ -83,17 +83,11 @@ class CommunicationKeepAliveService : Service() {
 
   override fun onCreate() {
     super.onCreate()
-    val promoted = promoteToForeground("")
     if (stopRequestedFromApp) {
-      if (promoted) {
-        stopAndReleaseResources()
-      } else {
-        NativeBackgroundBridge.markServiceRunning(false)
-        stopSelf()
-      }
+      stopSelf()
       return
     }
-    if (!promoted) {
+    if (!promoteToForeground("")) {
       stopSelf()
       return
     }
@@ -132,23 +126,16 @@ class CommunicationKeepAliveService : Service() {
     }
 
     serviceScope.launch {
-      if (stopRequestedFromApp) {
-        stopAndReleaseResources()
-        return@launch
-      }
       val engine = runCatching { KaibaCellEngine.getInstance(applicationContext) }.getOrNull()
       if (intent == null && engine != null) {
         // After OS process kill (START_STICKY null intent), wait briefly for initial datastore hydration.
         delay(250L)
-        val cur = engine.uiState.value
-        if (stopRequestedFromApp || (!cur.isUnlocked && !cur.callState.isInCall && cur.incomingCallPrompt == null)) {
+        if (!engine.uiState.value.isUnlocked) {
           stopAndReleaseResources()
           return@launch
         }
       }
-      if (!stopRequestedFromApp) {
-        runCatching { engine?.ensureStartedInBackground() }
-      }
+      runCatching { engine?.ensureStartedInBackground() }
     }
 
     BackgroundKeepAliveJobService.schedule(applicationContext)
@@ -342,7 +329,6 @@ class CommunicationKeepAliveService : Service() {
 
     fun stop(context: Context) {
       stopRequestedFromApp = true
-      NativeBackgroundBridge.markServiceRunning(false)
       BackgroundKeepAliveJobService.cancel(context)
       val intent = Intent(context, CommunicationKeepAliveService::class.java)
       runCatching {
