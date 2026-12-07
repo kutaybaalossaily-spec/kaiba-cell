@@ -1,0 +1,18 @@
+<resources>
+    <string name="app_name">Kaiba Cell</string>
+    <string name="app_subtitle">تواصل الشبكة المحلية</string>
+    <string name="nav_chats">المحادثات</string>
+    <string name="nav_discovery">الاكتشاف</string>
+    <string name="nav_calls">المكالمات</string>
+    <string name="nav_identity">الهوية والشبكة</string>
+    <string name="status_connected_p2p">متصل P2P مشفر</string>
+    <string name="status_connecting">جاري التفاوض WebRTC…</string>
+    <string name="status_offline">غير متصل</string>
+    <string name="action_voice_call">مكالمة صوتية</string>
+    <string name="action_video_call">مكالمة فيديو</string>
+    <string name="action_send">إرسال</string>
+    <string name="action_copy_id">نسخ المعرّف</string>
+    <string name="action_share_id">مشاركة الهوية</string>
+    <string name="permission_camera_rationale">يتطلب Kaiba Cell إذن الكاميرا لإجراء مكالمات الفيديو المباشرة P2P.</string>
+    <string name="permission_audio_rationale">يتطلب Kaiba Cell إذن الميكروفون لإجراء المكالمات الصوتية والمرئية المشفرة.</string>
+</resources>

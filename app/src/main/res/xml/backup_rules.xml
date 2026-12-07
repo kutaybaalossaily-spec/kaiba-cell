@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?><!--
+   Sample backup rules file; uncomment and customize as necessary.
+   See https://developer.android.com/guide/topics/data/autobackup
+   for details.
+   Note: This file is ignored for devices older than API 31
+   See https://developer.android.com/about/versions/12/backup-restore
+-->
+<full-backup-content>
+    <exclude domain="file" path="datastore/mirsal_decentralized.preferences_pb" />
+    <exclude domain="file" path="datastore/mirsal_subscribers.preferences_pb" />
+    <exclude domain="file" path="mirsal_workspace.json" />
+    <exclude domain="file" path="mirsal_workspace.tmp" />
+    <exclude domain="file" path="attachments" />
+    <exclude domain="file" path="voice_notes" />
+    <exclude domain="file" path="group_avatars" />
+</full-backup-content>

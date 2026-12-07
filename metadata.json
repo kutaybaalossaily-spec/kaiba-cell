@@ -1,0 +1,6 @@
+{
+  "name": "Kaiba Cell",
+  "description": "تطبيق تواصل لا مركزي شبيه بـ Jami عبر الإنترنت والشبكة المحلية بتقنية WebRTC (محادثة نصية، صوت، وفيديو) مع هوية تشفيرية واكتشاف تلقائي للأقران وتمرير NAT عبر STUN/TURN.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
